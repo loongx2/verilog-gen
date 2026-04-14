@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "WebSearch",
+      "WebFetch(arxiv.org)",
+      "Bash(mkdir *)",
+      "Bash(touch *)",
+      "Bash(python3 *)",
+      "Bash(source *)",
+      "Bash(pip install *)",
+      "Bash(python *)"
+    ]
+  },
+  "$version": 3
+}
