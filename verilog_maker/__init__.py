@@ -16,6 +16,7 @@ from verilog_maker.agent.react_engine import (
     BaseReActAgent, Thought, Action, Observation, ActionType, ToolRegistry
 )
 from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
+from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
 
 __all__ = [
     "VerilogMaker",
@@ -28,4 +29,5 @@ __all__ = [
     "ActionType",
     "ToolRegistry",
     "VerilogKnowledgeBase",
+    "VerilogSyntaxCheckerPy",
 ]

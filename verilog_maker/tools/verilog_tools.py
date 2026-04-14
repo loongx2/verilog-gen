@@ -3,6 +3,7 @@ Verilog Tools - Syntax checker, simulator, and AST tracer.
 
 Provides external tools that ReAct agents can use:
 - VerilogSyntaxChecker: Validates Verilog syntax using iverilog/verilator
+  or falls back to the pure-Python checker (VerilogSyntaxCheckerPy)
 - VerilogSimulator: Simulates Verilog code with testbenches
 - ASTWaveformTracer: Traces waveforms back to root cause signals
 """
@@ -16,6 +17,8 @@ from typing import Optional
 from verilog_maker.agent.react_engine import Observation
 
 logger = logging.getLogger(__name__)
+
+from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
 
 
 class VerilogSyntaxChecker:
@@ -150,55 +153,17 @@ class VerilogSyntaxChecker:
     
     def _basic_syntax_check(self, code: str) -> Observation:
         """
-        Perform basic syntax validation without external tools.
-        
-        Checks for:
-        - Module declaration/matching
-        - Basic keyword structure
-        - Parenthesis/bracket matching
+        Pure-Python Verilog syntax checker (no external tools needed).
+
+        Checks:
+        - Balanced delimiters: ( ) [ ] { } begin/end module/endmodule
+        - Module structure and port declarations
+        - Statement-level parsing (always, assign, wire, reg, etc.)
+        - Blocking vs non-blocking assignment warnings
+        - Reset presence warning
         """
-        errors = []
-        
-        # Check module declaration
-        if "module" not in code:
-            errors.append("No module declaration found")
-        
-        # Check for matching endmodule
-        module_count = code.count("module")
-        endmodule_count = code.count("endmodule")
-        if module_count != endmodule_count:
-            errors.append(
-                f"Mismatched module ({module_count}) and endmodule ({endmodule_count})"
-            )
-        
-        # Check bracket matching
-        if code.count("(") != code.count(")"):
-            errors.append("Mismatched parentheses")
-        if code.count("{") != code.count("}"):
-            errors.append("Mismatched braces")
-        if code.count("[") != code.count("]"):
-            errors.append("Mismatched brackets")
-        
-        # Check for begin/end balance
-        begin_count = code.count("begin")
-        end_count = code.count("end")
-        if begin_count != end_count:
-            errors.append(
-                f"Mismatched begin ({begin_count}) and end ({end_count})"
-            )
-        
-        if errors:
-            return Observation(
-                success=False,
-                content="Basic syntax errors:\n" + "\n".join(f"- {e}" for e in errors),
-                metadata={"tool": "basic_check"}
-            )
-        
-        return Observation(
-            success=True,
-            content="Basic syntax check passed (no external tools available)",
-            metadata={"tool": "basic_check"}
-        )
+        py_checker = VerilogSyntaxCheckerPy()
+        return py_checker.execute(code)
 
 
 class VerilogSimulator:

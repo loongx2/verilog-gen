@@ -59,18 +59,25 @@ def test_tools():
     print("\n" + "=" * 60)
     print("TEST 3: Tools")
     print("=" * 60)
-    
+
     from verilog_maker.tools.verilog_tools import (
         VerilogSyntaxChecker, VerilogSimulator,
         ASTWaveformTracer, VerilogKnowledgeRetriever
     )
+    from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
     from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
     from verilog_maker.agent.react_engine import ToolRegistry, Observation
-    
-    # Syntax checker
-    checker = VerilogSyntaxChecker()
-    print(f"  Syntax checker available: {checker.available}")
-    
+
+    # ── Pure-Python syntax checker (always available) ──
+    py_checker = VerilogSyntaxCheckerPy()
+    result = py_checker.execute("module test; endmodule")
+    print(f"  Pure-Python checker available: True")
+    print(f"  Pure-Python check: {'PASS' if result.success else 'FAIL'}")
+
+    # ── iverilog syntax checker ──
+    checker = VerilogSyntaxChecker(tool="iverilog")
+    print(f"  iverilog available: {checker.available}")
+
     test_code = """module test #(parameter WIDTH = 8)(
     input wire clk,
     input wire rst_n,
@@ -85,31 +92,49 @@ def test_tools():
         end
     end
 endmodule"""
-    
-    result = checker.execute(test_code)
-    print(f"  Syntax check: {'PASS' if result.success else 'FAIL'}")
-    print(f"  Message: {result.content[:80]}")
-    
-    # AST tracer
+
+    if checker.available:
+        result = checker.execute(test_code)
+        print(f"  iverilog syntax check: {'PASS' if result.success else 'FAIL'}")
+        print(f"  Tool used: {result.metadata.get('tool', 'N/A')}")
+    else:
+        # Falls back to pure-Python checker
+        result = checker.execute(test_code)
+        print(f"  iverilog not available, fell back to pure-Python checker")
+        print(f"  Fallback check: {'PASS' if result.success else 'FAIL'}")
+
+    # ── verilator syntax checker ──
+    verilator_checker = VerilogSyntaxChecker(tool="verilator")
+    print(f"  verilator available: {verilator_checker.available}")
+    if verilator_checker.available:
+        result = verilator_checker.execute(test_code)
+        print(f"  verilator lint check: {'PASS' if result.success else 'FAIL'}")
+        print(f"  Tool used: {result.metadata.get('tool', 'N/A')}")
+
+    # ── Simulator ──
+    simulator = VerilogSimulator()
+    print(f"  Simulator (iverilog) available: {simulator.available}")
+
+    # ── AST tracer ──
     tracer = ASTWaveformTracer()
     result = tracer.execute(test_code, "data_out", 100)
     print(f"  AST tracer: {'PASS' if result.success else 'FAIL'}")
-    print(f"  Dependencies: {result.metadata.get('dependencies', [])}")
-    
-    # Knowledge retriever
+    print(f"  Dependencies found: {result.metadata.get('dependencies', [])}")
+
+    # ── Knowledge retriever ──
     kb = VerilogKnowledgeBase()
     kb.load_default_knowledge()
     retriever = VerilogKnowledgeRetriever(kb)
     result = retriever.execute("counter module", k=3)
     print(f"  Knowledge retriever: {'PASS' if result.success else 'FAIL'}")
     print(f"  Results: {result.metadata.get('results_count', 0)}")
-    
-    # Tool registry
+
+    # ── Tool registry ──
     registry = ToolRegistry()
     registry.register("check_syntax", checker)
     registry.register("retrieve_knowledge", retriever)
     print(f"  Tool registry tools: {registry.list_tools()}")
-    
+
     print("  Tools OK")
     return True
 
@@ -145,9 +170,9 @@ def test_framework_initialization():
     print("\n" + "=" * 60)
     print("TEST 5: Framework Initialization")
     print("=" * 60)
-    
+
     from verilog_maker.framework import VerilogMaker
-    
+
     print("  Initializing VerilogMaker (this loads the knowledge base)...")
     try:
         vm = VerilogMaker(
@@ -158,17 +183,139 @@ def test_framework_initialization():
         print("  Framework initialized OK")
         print(f"  Knowledge base size: {vm.knowledge_base.size}")
         print(f"  Available tools: {vm.tool_registry.list_tools()}")
-        
+
         # Check Ollama connection
         if vm.check_ollama_connection():
             print("  Ollama connection: OK")
         else:
             print("  Ollama connection: NOT AVAILABLE (run 'ollama serve')")
-        
+
         return True
     except Exception as e:
         print(f"  Framework init failed: {e}")
         return False
+
+
+def test_verilog_checker_py():
+    """Test the pure-Python Verilog syntax checker."""
+    print("\n" + "=" * 60)
+    print("TEST 6: Pure-Python Verilog Syntax Checker")
+    print("=" * 60)
+
+    from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
+
+    checker = VerilogSyntaxCheckerPy()
+
+    # 6a: Valid module
+    valid = """
+module test(clk, rst_n, data_in, data_out);
+    input clk, rst_n;
+    input [7:0] data_in;
+    output [7:0] data_out;
+    reg [7:0] data_out;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) data_out <= 8'b0;
+        else data_out <= data_in;
+    end
+endmodule
+"""
+    obs = checker.execute(valid)
+    assert obs.success, f"Valid module should pass: {obs.content}"
+    assert obs.metadata["error_count"] == 0
+    print("  6a: Valid module — PASS")
+
+    # 6b: Missing endmodule
+    bad = """
+module bad(clk, out);
+    input clk;
+    output out;
+    reg out;
+    always @(posedge clk) out <= 1;
+"""
+    obs = checker.execute(bad)
+    assert not obs.success, "Missing endmodule should fail"
+    assert obs.metadata["error_count"] > 0
+    print(f"  6b: Missing endmodule — PASS (errors: {obs.metadata['error_count']})")
+
+    # 6c: Unmatched bracket
+    bracket = """
+module bracket(clk, out);
+    input clk;
+    output [7:0 out;
+    reg [7:0] out;
+    always @(posedge clk) out <= 0;
+endmodule
+"""
+    obs = checker.execute(bracket)
+    assert not obs.success, "Unmatched bracket should fail"
+    print(f"  6c: Unmatched bracket — PASS")
+
+    # 6d: Blocking in sequential (warning, still passes)
+    blocking = """
+module blk(clk, rst_n, out);
+    input clk, rst_n;
+    output out;
+    reg out;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) out <= 0;
+        else out = 1;
+    end
+endmodule
+"""
+    obs = checker.execute(blocking)
+    assert obs.success, "Blocking warning should still pass syntax"
+    assert obs.metadata["warning_count"] > 0
+    assert "Blocking" in obs.content
+    print(f"  6d: Blocking in sequential — PASS (warnings: {obs.metadata['warning_count']})")
+
+    # 6e: No reset (warning)
+    no_reset = """
+module no_rst(clk, out);
+    input clk;
+    output out;
+    reg out;
+    always @(posedge clk) out <= 1;
+endmodule
+"""
+    obs = checker.execute(no_reset)
+    assert obs.success
+    assert obs.metadata["warning_count"] > 0
+    assert "reset" in obs.content.lower()
+    print(f"  6e: No reset warning — PASS")
+
+    # 6f: Complex module (FIFO-like)
+    complex_mod = """
+module fifo #(parameter WIDTH = 8, parameter DEPTH = 16)(
+    input clk, rst_n, write_en, read_en,
+    input [WIDTH-1:0] write_data,
+    output [WIDTH-1:0] read_data,
+    output full, empty
+);
+    reg [WIDTH-1:0] read_data;
+    reg full, empty;
+    wire [WIDTH-1:0] write_data;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            read_data <= {WIDTH{1'b0}};
+            full <= 1'b0;
+            empty <= 1'b1;
+        end else begin
+            if (write_en && !full) begin
+                full <= 1'b0;
+            end
+            if (read_en && !empty) begin
+                empty <= 1'b0;
+            end
+        end
+    end
+endmodule
+"""
+    obs = checker.execute(complex_mod)
+    assert obs.success
+    print(f"  6f: Complex FIFO module — PASS")
+
+    print("  Pure-Python Verilog checker OK")
+    return True
 
 def main():
     """Run all tests."""
@@ -178,6 +325,7 @@ def main():
         test_tools,
         test_agents,
         test_framework_initialization,
+        test_verilog_checker_py,
     ]
     
     passed = 0
