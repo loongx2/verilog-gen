@@ -103,7 +103,7 @@ class VerilogMaker:
     def __init__(
         self,
         ollama_base_url: str = "http://localhost:11434",
-        model: str = "gemma4:e4b",
+        model: str = "qwen3.5:9b",
         output_dir: str = "output",
         persist_kb: bool = True,
         kb_dir: str = "knowledge_base",

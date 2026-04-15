@@ -1,0 +1,282 @@
+VerilogMaker Generation Test Report
+============================================================
+
+Test: Create_a_4-bit_up_counter_with_synchrono
+Spec: Create a 4-bit up counter with synchronous reset, enable signal, and overflow output. Use active-low reset (rst_n).
+Status: PASS
+Time: 42s
+Syntax: PASS
+Output: output/test_generation/design_20260415_220028.v
+
+Generated Verilog:
+----------------------------------------
+module up_counter_4bit #(
+    parameter WIDTH = 4
+) (
+    input wire clk,
+    input wire rst_n,
+    input wire enable,
+    output reg [WIDTH-1:0] count,
+    output reg overflow
+);
+
+    // State initialization is handled within the always block structure.
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            // Asynchronous reset handling
+            count <= {WIDTH{1'b0}};
+            overflow <= 1'b0;
+        end else begin
+            // Synchronous logic
+            if (!enable) begin
+                // Hold state when disabled
+                count <= count;
+                overflow <= 1'b0; // Reset overflow when not counting
+            end else begin
+                // Check for impending overflow (count == 2^WIDTH - 1)
+                if (count == {WIDTH{1'b1}}) begin
+                    // Overflow condition detected
+                    count <= {WIDTH{1'b0}}; // Wrap around to 0
+                    overflow <= 1'b1;
+                end else begin
+                    // Normal increment
+                    count <= count + 1'b1;
+                    overflow <= 1'b0;
+                end
+            end
+        end
+    end
+
+endmodule
+----------------------------------------
+
+Test: Create_an_8-bit_serial-in_serial-out_shi
+Spec: Create an 8-bit serial-in serial-out shift register with enable, synchronous active-low reset.
+Status: PASS
+Time: 158s
+Syntax: PASS
+Output: output/test_generation/design_20260415_220306.v
+
+Generated Verilog:
+----------------------------------------
+module serial_shift_register (
+    input clk,
+    input rst_n,      // Active-low synchronous reset
+    input en,          // Enable signal
+    input data_in,     // Serial data input bit
+    output data_out    // Serial data output bit (LSB shifted out)
+);
+
+    // Parameters definition (optional but good practice)
+    localparam WIDTH = 8;
+
+    // Internal register to hold the 8-bit state
+    reg [WIDTH-1:0] q;
+
+    // Combinational assignment for the output
+    // We assume the LSB (q[0]) is the bit shifted out serially.
+    assign data_out = q[0];
+
+    // Sequential logic block for the shift register
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            // Synchronous reset: Initialize all bits to 0
+            q <= {WIDTH{1'b0}};
+        end else begin
+            if (en) begin
+                // Shifting occurs only when enabled.
+                // Implementation: Left shift (MSB loads data_in, LSB shifts out).
+                // q_next[7] = data_in
+                // q_next[i] = q[i-1] for i=1 to 7
+                q <= {data_in, q[WIDTH-2:0]};
+            end else begin
+                // Hold state when disabled
+                q <= q;
+            end
+        end
+    end
+
+endmodule
+----------------------------------------
+
+Test: Create_a_FIFO_buffer_with_depth_16_and_8
+Spec: Create a FIFO buffer with depth 16 and 8-bit data width. Include full and empty flags, synchronous active-low reset.
+Status: PASS
+Time: 581s
+Syntax: PASS
+Output: output/test_generation/design_20260415_221247.v
+
+Generated Verilog:
+----------------------------------------
+module fifo #(
+    parameter DATA_WIDTH = 8,
+    parameter FIFO_DEPTH = 16,
+    parameter ADDR_WIDTH = $clog2(FIFO_DEPTH)
+)(
+    input wire clk,
+    input wire rst_n,
+    input wire write_en,
+    input wire [DATA_WIDTH-1:0] write_data,
+    input wire read_en,
+    output reg [DATA_WIDTH-1:0] read_data,
+    output reg full,
+    output reg empty
+);
+
+    // Memory storage: FIFO_DEPTH locations, DATA_WIDTH bits wide
+    reg [DATA_WIDTH-1:0] mem [0:FIFO_DEPTH-1];
+
+    // Pointers need ADDR_WIDTH + 1 bits to distinguish full/empty states
+    localparam PTR_WIDTH = ADDR_WIDTH + 1;
+    
+    reg [PTR_WIDTH-1:0] write_ptr;
+    reg [PTR_WIDTH-1:0] read_ptr;
+    
+    // --- Flag Logic ---
+    // Empty: Pointers are exactly equal
+    assign empty = (write_ptr == read_ptr);
+    
+    // Full: Lower ADDR_WIDTH bits are equal, but the MSB (PTR_WIDTH-1) differs.
+    // This signifies that the write pointer has wrapped around one full cycle more than the read pointer.
+    assign full = ((write_ptr[ADDR_WIDTH-1:0] == read_ptr[ADDR_WIDTH-1:0]) && 
+                    (write_ptr[PTR_WIDTH-1] != read_ptr[PTR_WIDTH-1]));
+
+    // --- State Register and Logic ---
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            // Reset pointers to 0
+            write_ptr <= {PTR_WIDTH{1'b0}};
+            read_ptr <= {PTR_WIDTH{1'b0}};
+            // Clear output flags on reset (though they are combinational, good practice)
+            read_data <= {DATA_WIDTH{1'b0}};
+            full <= 1'b0;
+            empty <= 1'b1;
+        end else begin
+            // Default assignments for combinational outputs within the block
+            full <= 1'b0;
+            empty <= 1'b0;
+
+            // 1. Write Operation
+            if (write_en && !full) begin
+                // Write data to the memory location pointed to by the lower ADDR_WIDTH bits
+                mem[write_ptr[ADDR_WIDTH-1:0]] <= write_data;
+                write_ptr <= write_ptr + 1;
+            end
+            
+            // 2. Read Operation
+            if (read_en && !empty) begin
+                // Output data from the memory location pointed to by the lower ADDR_WIDTH bits
+                read_data <= mem[read_ptr[ADDR_WIDTH-1:0]];
+                read_ptr <= read_ptr + 1;
+            end
+            
+            // Re-evaluate flags combinatorially based on current state, though assign statements handle this.
+            // We ensure the logic remains clean by relying on the assign statements for the final flags.
+        end
+    end
+
+endmodule
+----------------------------------------
+
+Test: Create_a_2-to-1_multiplexer_with_8-bit_i
+Spec: Create a 2-to-1 multiplexer with 8-bit inputs and a select signal.
+Status: PASS
+Time: 31s
+Syntax: PASS
+Output: output/test_generation/design_20260415_221318.v
+
+Generated Verilog:
+----------------------------------------
+module mux_2_to_1 #(
+    parameter DATA_WIDTH = 8
+) (
+    input wire [DATA_WIDTH-1:0] data_in_0,
+    input wire [DATA_WIDTH-1:0] data_in_1,
+    input wire select,
+    output wire [DATA_WIDTH-1:0] data_out
+);
+
+    // Combinational logic implementation using conditional assignment
+    // data_out = data_in_0 if select is 0, else data_in_1
+    assign data_out = select ? data_in_1 : data_in_0;
+
+endmodule
+----------------------------------------
+
+Test: Create_a_parameterized_D_flip-flop_with_
+Spec: Create a parameterized D flip-flop with synchronous active-low reset and enable.
+Status: PASS
+Time: 28s
+Syntax: PASS
+Output: output/test_generation/design_20260415_221346.v
+
+Generated Verilog:
+----------------------------------------
+module dff #(
+    parameter WIDTH = 1
+) (
+    input wire clk,
+    input wire rst_n, // Active-low synchronous reset
+    input wire en,    // Enable signal
+    input wire [WIDTH-1:0] d_in,
+    output reg [WIDTH-1:0] q
+);
+
+// Sequential logic implementation
+// Triggered by positive clock edge or negative reset edge
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        // Synchronous Reset: Set output to 0
+        q <= {WIDTH{1'b0}};
+    end else if (!en) begin
+        // Hold state: q retains its value
+        q <= q;
+    end else begin
+        // Normal operation: Load d_in
+        q <= d_in;
+    end
+end
+
+endmodule
+----------------------------------------
+
+Test: Create_an_I2C_master_controller_module_w
+Spec: Create an I2C master controller module with the following interface and behavior:
+- Parameters: SCL_CLOCK_DIV (default 250 for 100kHz from 25MHz clock)
+- Ports: clk, rst_n (synchronous active-low reset), i2c_scl (inout), i2c_sda (inout), start (input), stop (input), addr (7-bit input), rw (1-bit input for read/write), tx_data (8-bit input), rx_data (8-bit output), done (output), ack (output), error (output for NAK detection)
+- Implement standard I2C protocol: start condition, 7-bit address + R/W bit, data transfer with ACK/NAK handling, stop condition
+- Use synchronous active-low reset, non-blocking assignments for sequential logic, and parameter-based SCL clock generation
+Status: FAIL
+Time: 900s
+Syntax: FAIL
+Error: Generation exceeded 900s timeout
+
+Test: Create_a_UART_transmitter_and_receiver_m
+Spec: Create a UART transmitter and receiver module (combined UART controller) with the following interface and behavior:
+- Parameters: CLK_FREQ (default 50_000_000), BAUD_RATE (default 115_200)
+- Ports: clk, rst_n (synchronous active-low reset), uart_tx (output), uart_rx (input), tx_start (input), tx_data (8-bit input), tx_done (output), rx_data (8-bit output), rx_valid (output), rx_error (output for framing/parity error)
+- Implement 8-N-1 UART protocol (8 data bits, no parity, 1 stop bit)
+- Transmitter: shift out data LSB-first on tx_start, assert tx_done when complete
+- Receiver: detect start bit on falling edge of uart_rx, sample at center of each bit, assemble 8 bits, assert rx_valid on stop bit
+- Use synchronous active-low reset, non-blocking assignments for sequential logic
+Status: FAIL
+Time: 900s
+Syntax: FAIL
+Error: Generation exceeded 900s timeout
+
+Test: Create_a_Quad_SPI_(QSPI)_controller_modu
+Spec: Create a Quad SPI (QSPI) controller module with the following interface and behavior:
+- Parameters: CLK_FREQ (default 50_000_000), SPI_CLOCK_DIV (default 4)
+- Ports: clk, rst_n (synchronous active-low reset), spi_sck (output), spi_cs_n (output), spi_io (4-bit inout for MOSI/MISO/IO2/IO3), start (input), mode (2-bit input: 00=single, 01=dual, 10=quad), cmd (8-bit input for command byte), addr (24-bit input), tx_data (32-bit input), rx_data (32-bit output), length (5-bit input for data length in bytes), done (output), busy (output)
+- Implement SPI modes: single (MOSI/MISO), dual (2-bit IO), quad (4-bit IO)
+- Support command phase (8-bit), address phase (24-bit), and data phase (variable length up to 32 bytes)
+- Use a state machine (FSM) for protocol sequencing
+- Use synchronous active-low reset, non-blocking assignments for sequential logic, and explicit state encoding with localparam
+Status: FAIL
+Time: 900s
+Syntax: FAIL
+Error: Generation exceeded 900s timeout
+
+
+Summary: 5/8 passed

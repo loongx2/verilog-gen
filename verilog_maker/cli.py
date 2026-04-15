@@ -47,7 +47,7 @@ def cli():
 @click.option("--file", "-f", "spec_file", type=click.Path(exists=True),
               help="Read specification from file")
 @click.option("--model", "-m", default=None,
-              help="Ollama model to use (default: gemma4:e4b, alternatives: qwen3.5:9b)")
+              help="Ollama model to use (default: qwen3.5:9b, alternatives: gemma4:e4b)")
 @click.option("--output-dir", "-o", default=None, help="Output directory")
 @click.option("--max-attempts", default=None, type=int, help="Maximum code generation attempts")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")

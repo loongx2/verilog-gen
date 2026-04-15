@@ -12,7 +12,7 @@ class Config:
 
     # LLM Configuration
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    model: str = os.getenv("VERILOG_MODEL", "gemma4:e4b")
+    model: str = os.getenv("VERILOG_MODEL", "qwen3.5:9b")
     temperature: float = 0.7
     max_tokens: int = 4096
 

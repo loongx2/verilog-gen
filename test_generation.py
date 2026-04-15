@@ -51,8 +51,8 @@ logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
 logging.getLogger("accelerate").setLevel(logging.WARNING)
 logging.getLogger("faiss").setLevel(logging.WARNING)
 
-# ── Timeout for each generation (15 minutes) ─────────────────────────────────
-GENERATION_TIMEOUT = 900  # seconds
+# ── Timeout for each generation (30 minutes) ─────────────────────────────────
+GENERATION_TIMEOUT = 1800  # seconds
 
 
 def _status(msg: str):
@@ -228,7 +228,7 @@ def _generate_with_timeout(vm: VerilogMaker, specification: str, timeout: int) -
 
 def generate_and_validate(
     specification: str,
-    model: str = "gemma4:e4b",
+    model: str = "qwen3.5:9b",
     output_dir: str = "output/test_generation",
     max_attempts: int = 5,
     timeout: int = GENERATION_TIMEOUT,
@@ -458,8 +458,8 @@ def main():
         "--model",
         "-m",
         type=str,
-        default="gemma4:e4b",
-        help="Ollama model to use (default: gemma4:e4b, alternatives: qwen3.5:9b)",
+        default="qwen3.5:9b",
+        help="Ollama model to use (default: qwen3.5:9b, alternatives: gemma4:e4b)",
     )
     parser.add_argument(
         "--report",
