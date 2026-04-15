@@ -10,12 +10,13 @@ import logging
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s - %(message)s")
 
+
 def test_imports():
     """Test all imports."""
     print("=" * 60)
     print("TEST 1: Imports")
     print("=" * 60)
-    
+
     from verilog_maker import (
         VerilogMaker, GenerationResult, PipelineStage,
         BaseReActAgent, Thought, Action, Observation,
@@ -24,25 +25,26 @@ def test_imports():
     print("  All imports OK")
     return True
 
+
 def test_knowledge_base():
     """Test knowledge base."""
     print("\n" + "=" * 60)
     print("TEST 2: Knowledge Base")
     print("=" * 60)
-    
+
     from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
-    
+
     kb = VerilogKnowledgeBase()
     kb.load_default_knowledge()
-    
+
     print(f"  Documents loaded: {kb.size}")
-    
+
     # Test search
     results = kb.search("Create a FIFO buffer with depth 16", k=3)
     print(f"  Search results: {len(results)}")
     for r in results[:2]:
         print(f"    - [{r['category']}] score={r['score']:.3f}")
-    
+
     # Test category search
     results = kb.search_by_category(
         "FSM state machine",
@@ -50,9 +52,10 @@ def test_knowledge_base():
         k_per_category=2
     )
     print(f"  Category search results: {len(results)}")
-    
+
     print("  Knowledge base OK")
     return True
+
 
 def test_tools():
     """Test tools."""
@@ -98,7 +101,6 @@ endmodule"""
         print(f"  iverilog syntax check: {'PASS' if result.success else 'FAIL'}")
         print(f"  Tool used: {result.metadata.get('tool', 'N/A')}")
     else:
-        # Falls back to pure-Python checker
         result = checker.execute(test_code)
         print(f"  iverilog not available, fell back to pure-Python checker")
         print(f"  Fallback check: {'PASS' if result.success else 'FAIL'}")
@@ -138,32 +140,33 @@ endmodule"""
     print("  Tools OK")
     return True
 
+
 def test_agents():
     """Test agent classes (without LLM calls)."""
     print("\n" + "=" * 60)
     print("TEST 4: Agent Classes")
     print("=" * 60)
-    
+
     from verilog_maker.agent.react_engine import (
         Thought, Action, Observation, ActionType, ToolRegistry
     )
     from verilog_maker.agent.multi_agent import (
-        PlannerAgent, CoderAgent, JudgeAgent,
-        ReflexionAgent, DebugAgent
+        CoderAgent, ReflexionAgent, DebugAgent
     )
-    
+
     # Test Thought/Action/Observation creation
     thought = Thought("Testing", "next_step", 0.9)
     print(f"  Thought: {thought}")
-    
+
     action = Action(ActionType.GENERATE_CODE, {"code": "test"}, "coder")
     print(f"  Action: {action}")
-    
+
     obs = Observation(True, "Test result", {"key": "value"})
     print(f"  Observation: {obs}")
-    
+
     print("  Agent classes OK")
     return True
+
 
 def test_framework_initialization():
     """Test framework initialization (without LLM calls)."""
@@ -317,6 +320,7 @@ endmodule
     print("  Pure-Python Verilog checker OK")
     return True
 
+
 def main():
     """Run all tests."""
     tests = [
@@ -327,10 +331,10 @@ def main():
         test_framework_initialization,
         test_verilog_checker_py,
     ]
-    
+
     passed = 0
     failed = 0
-    
+
     for test in tests:
         try:
             if test():
@@ -342,12 +346,13 @@ def main():
             import traceback
             traceback.print_exc()
             failed += 1
-    
+
     print("\n" + "=" * 60)
     print(f"RESULTS: {passed} passed, {failed} failed")
     print("=" * 60)
-    
+
     return failed == 0
+
 
 if __name__ == "__main__":
     success = main()

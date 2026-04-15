@@ -1,0 +1,493 @@
+#!/usr/bin/env python
+"""
+Test script for Verilog code generation.
+
+Runs the generation pipeline against a set of specifications and validates
+that every output is syntactically correct Verilog.
+
+Usage:
+    source venv/bin/activate
+    python test_generation.py [--spec "description"] [--all] [--verbose]
+
+Examples:
+    python test_generation.py --spec "Create a 4-bit counter"
+    python test_generation.py --all
+    python test_generation.py --all --verbose
+    python test_generation.py --all --model qwen3.5:9b
+"""
+
+import argparse
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from verilog_maker.framework import VerilogMaker, GenerationResult
+from verilog_maker.tools.verilog_tools import VerilogSyntaxChecker
+from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger("test_generation")
+
+# Suppress verbose library logging during test runs
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
+logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
+logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
+logging.getLogger("accelerate").setLevel(logging.WARNING)
+logging.getLogger("faiss").setLevel(logging.WARNING)
+
+# ── Timeout for each generation (15 minutes) ─────────────────────────────────
+GENERATION_TIMEOUT = 900  # seconds
+
+
+def _status(msg: str):
+    """Print a status line that stays visible."""
+    print(f"\n  >>> {msg}", flush=True)
+
+
+def _timer_str(seconds: float) -> str:
+    """Format seconds as Xm Ys."""
+    m, s = divmod(int(seconds), 60)
+    return f"{m}m {s}s" if m else f"{s}s"
+
+
+# ── Test specifications ──────────────────────────────────────────────────────
+
+TEST_SPECS = [
+    {
+        "name": "4-bit counter",
+        "spec": "Create a 4-bit up counter with synchronous reset, enable signal, and overflow output. Use active-low reset (rst_n).",
+    },
+    {
+        "name": "8-bit shift register",
+        "spec": "Create an 8-bit serial-in serial-out shift register with enable, synchronous active-low reset.",
+    },
+    {
+        "name": "FIFO buffer",
+        "spec": "Create a FIFO buffer with depth 16 and 8-bit data width. Include full and empty flags, synchronous active-low reset.",
+    },
+    {
+        "name": "2-to-1 multiplexer",
+        "spec": "Create a 2-to-1 multiplexer with 8-bit inputs and a select signal.",
+    },
+    {
+        "name": "D flip-flop",
+        "spec": "Create a parameterized D flip-flop with synchronous active-low reset and enable.",
+    },
+    {
+        "name": "I2C controller",
+        "spec": (
+            "Create an I2C master controller module with the following interface and behavior:\n"
+            "- Parameters: SCL_CLOCK_DIV (default 250 for 100kHz from 25MHz clock)\n"
+            "- Ports: clk, rst_n (synchronous active-low reset), i2c_scl (inout), i2c_sda (inout), "
+            "start (input), stop (input), addr (7-bit input), rw (1-bit input for read/write), "
+            "tx_data (8-bit input), rx_data (8-bit output), done (output), ack (output), "
+            "error (output for NAK detection)\n"
+            "- Implement standard I2C protocol: start condition, 7-bit address + R/W bit, "
+            "data transfer with ACK/NAK handling, stop condition\n"
+            "- Use synchronous active-low reset, non-blocking assignments for sequential logic, "
+            "and parameter-based SCL clock generation"
+        ),
+    },
+    {
+        "name": "UART controller",
+        "spec": (
+            "Create a UART transmitter and receiver module (combined UART controller) "
+            "with the following interface and behavior:\n"
+            "- Parameters: CLK_FREQ (default 50_000_000), BAUD_RATE (default 115_200)\n"
+            "- Ports: clk, rst_n (synchronous active-low reset), "
+            "uart_tx (output), uart_rx (input), "
+            "tx_start (input), tx_data (8-bit input), tx_done (output), "
+            "rx_data (8-bit output), rx_valid (output), rx_error (output for framing/parity error)\n"
+            "- Implement 8-N-1 UART protocol (8 data bits, no parity, 1 stop bit)\n"
+            "- Transmitter: shift out data LSB-first on tx_start, assert tx_done when complete\n"
+            "- Receiver: detect start bit on falling edge of uart_rx, sample at center of each bit, "
+            "assemble 8 bits, assert rx_valid on stop bit\n"
+            "- Use synchronous active-low reset, non-blocking assignments for sequential logic"
+        ),
+    },
+    {
+        "name": "Quad SPI controller",
+        "spec": (
+            "Create a Quad SPI (QSPI) controller module with the following interface and behavior:\n"
+            "- Parameters: CLK_FREQ (default 50_000_000), SPI_CLOCK_DIV (default 4)\n"
+            "- Ports: clk, rst_n (synchronous active-low reset), "
+            "spi_sck (output), spi_cs_n (output), "
+            "spi_io (4-bit inout for MOSI/MISO/IO2/IO3), "
+            "start (input), mode (2-bit input: 00=single, 01=dual, 10=quad), "
+            "cmd (8-bit input for command byte), addr (24-bit input), "
+            "tx_data (32-bit input), rx_data (32-bit output), "
+            "length (5-bit input for data length in bytes), "
+            "done (output), busy (output)\n"
+            "- Implement SPI modes: single (MOSI/MISO), dual (2-bit IO), quad (4-bit IO)\n"
+            "- Support command phase (8-bit), address phase (24-bit), and data phase "
+            "(variable length up to 32 bytes)\n"
+            "- Use a state machine (FSM) for protocol sequencing\n"
+            "- Use synchronous active-low reset, non-blocking assignments for sequential logic, "
+            "and explicit state encoding with localparam"
+        ),
+    },
+]
+
+
+@dataclass
+class TestResult:
+    """Result of a single generation test."""
+    name: str
+    spec: str
+    success: bool = False
+    syntax_pass: bool = False
+    verilog: str = ""
+    output_file: str = ""
+    error: str = ""
+    elapsed: float = 0.0
+    iterations: int = 0
+
+
+class VerilogValidator:
+    """Validates Verilog code using both pure-Python and iverilog checkers."""
+
+    def __init__(self):
+        self.py_checker = VerilogSyntaxCheckerPy()
+        self.iverilog_checker = VerilogSyntaxChecker(tool="iverilog")
+
+    def validate(self, code: str) -> dict:
+        """
+        Validate Verilog code.
+
+        Returns:
+            dict with keys: py_pass, iverilog_pass, errors
+        """
+        result = {"py_pass": False, "iverilog_pass": False, "errors": []}
+
+        # Pure-Python check (always available)
+        py_obs = self.py_checker.execute(code)
+        result["py_pass"] = py_obs.success
+        if not py_obs.success:
+            result["errors"].append(f"Pure-Python: {py_obs.content}")
+
+        # iverilog check (if available)
+        if self.iverilog_checker.available:
+            iv_obs = self.iverilog_checker.execute(code)
+            result["iverilog_pass"] = iv_obs.success
+            if not iv_obs.success:
+                result["errors"].append(f"iverilog: {iv_obs.content}")
+        else:
+            result["iverilog_pass"] = None  # N/A
+            result["errors"].append("iverilog not available for validation")
+
+        return result
+
+
+def extract_verilog(text: str) -> Optional[str]:
+    """Extract Verilog module(s) from text that may contain explanations."""
+    pattern = r"(module\s+\w+\s*[\(#]?\s*.*?endmodule)"
+    matches = re.findall(pattern, text, re.DOTALL)
+    if matches:
+        return "\n\n".join(matches)
+    return None
+
+
+def _generate_with_timeout(vm: VerilogMaker, specification: str, timeout: int) -> GenerationResult:
+    """Run vm.generate() with a hard timeout using threading."""
+    result_container = {"result": None, "error": None}
+
+    def _run():
+        try:
+            result_container["result"] = vm.generate(specification)
+        except Exception as e:
+            result_container["error"] = e
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout)
+
+    if thread.is_alive():
+        raise TimeoutError(f"Generation exceeded {timeout}s timeout")
+
+    if result_container["error"]:
+        raise result_container["error"]
+
+    return result_container["result"]
+
+
+def generate_and_validate(
+    specification: str,
+    model: str = "gemma4:e4b",
+    output_dir: str = "output/test_generation",
+    max_attempts: int = 5,
+    timeout: int = GENERATION_TIMEOUT,
+) -> TestResult:
+    """
+    Run the generation pipeline and validate output.
+
+    Args:
+        specification: Natural language description
+        model: Ollama model to use
+        output_dir: Where to save output
+        max_attempts: Max code generation attempts
+        timeout: Max seconds before killing the generation
+
+    Returns:
+        TestResult with pass/fail and diagnostics
+    """
+    test_name = specification[:40].replace(" ", "_")
+    result = TestResult(name=test_name, spec=specification)
+
+    _status(f"Starting: {test_name}")
+    start_time = time.time()
+
+    try:
+        # Initialize framework
+        _status("Loading knowledge base and tools...")
+        vm = VerilogMaker(
+            ollama_base_url="http://localhost:11434",
+            model=model,
+            output_dir=output_dir,
+            persist_kb=True,
+            kb_dir="knowledge_base",
+            max_code_attempts=max_attempts,
+            max_debug_iterations=5,
+            temperature=0.7,
+        )
+
+        # Check Ollama connection
+        _status("Checking Ollama connection...")
+        if not vm.check_ollama_connection():
+            result.error = "Cannot connect to Ollama server"
+            result.elapsed = time.time() - start_time
+            return result
+
+        # Run generation with timeout
+        _status(f"Generating Verilog (timeout: {_timer_str(timeout)})...")
+        gen_result: GenerationResult = _generate_with_timeout(vm, specification, timeout)
+        result.elapsed = time.time() - start_time
+        result.iterations = gen_result.iterations
+        result.output_file = gen_result.output_file
+        result.verilog = gen_result.verilog_code
+
+        if not gen_result.verilog_code:
+            result.error = "No Verilog code generated"
+            result.success = False
+            return result
+
+        # Validate syntax
+        _status("Validating syntax...")
+        validator = VerilogValidator()
+        validation = validator.validate(gen_result.verilog_code)
+        result.syntax_pass = validation["py_pass"]
+        result.success = result.syntax_pass
+
+        if not result.success:
+            result.error = "; ".join(validation["errors"])
+
+        _status(
+            f"Done: {test_name} - {'PASS' if result.success else 'FAIL'} "
+            f"({_timer_str(result.elapsed)}, syntax={'PASS' if result.syntax_pass else 'FAIL'})"
+        )
+
+    except TimeoutError as e:
+        result.error = str(e)
+        result.elapsed = time.time() - start_time
+        _status(f"TIMEOUT: {test_name} ({_timer_str(result.elapsed)})")
+
+    except Exception as e:
+        result.error = str(e)
+        result.elapsed = time.time() - start_time
+        _status(f"EXCEPTION: {test_name} - {e}")
+
+    return result
+
+
+def run_single_test(spec_text: str, verbose: bool = False) -> TestResult:
+    """Run a single test with the given specification text."""
+    result = generate_and_validate(spec_text)
+
+    _print_result(result, verbose)
+    return result
+
+
+def run_all_tests(verbose: bool = False) -> list[TestResult]:
+    """Run all predefined test specifications with live progress."""
+    results = []
+    total_start = time.time()
+    total = len(TEST_SPECS)
+
+    print(f"\n{'='*70}")
+    print(f"Running {total} tests")
+    print(f"{'='*70}")
+
+    for i, spec in enumerate(TEST_SPECS, 1):
+        # Print live progress header
+        print(f"\n[{i}/{total}] {spec['name']}", flush=True)
+        print(f"  Spec: {spec['spec'][:100]}...", flush=True)
+
+        result = generate_and_validate(spec["spec"])
+        results.append(result)
+
+        # Print inline result immediately
+        status = "PASS" if result.success else "FAIL"
+        elapsed_str = _timer_str(result.elapsed)
+        print(f"  [{status}] {spec['name']} ({elapsed_str})")
+        if result.error:
+            print(f"  Error: {result.error[:150]}")
+
+    # Print summary
+    total_elapsed = time.time() - total_start
+    _print_summary(results, total_elapsed)
+
+    # Return results
+    return results
+
+
+def _print_result(result: TestResult, verbose: bool = False):
+    """Print result of a single test."""
+    status = "PASS" if result.success else "FAIL"
+    print(f"\n{'='*70}")
+    print(f"Test: {result.name}")
+    print(f"Spec: {result.spec}")
+    print(f"Status: {status}")
+    print(f"Time: {result.elapsed:.0f}s")
+    print(f"Syntax: {'PASS' if result.syntax_pass else 'FAIL'}")
+    if result.error:
+        print(f"Error: {result.error[:200]}")
+    if result.output_file:
+        print(f"Output: {result.output_file}")
+
+    if verbose and result.verilog:
+        print(f"\nGenerated Verilog ({len(result.verilog)} chars):")
+        print("-" * 70)
+        print(result.verilog)
+        print("-" * 70)
+
+
+def _print_summary(results: list[TestResult], total_elapsed: float = 0):
+    """Print test summary."""
+    print(f"\n{'='*70}")
+    print("SUMMARY")
+    print(f"{'='*70}")
+
+    passed = sum(1 for r in results if r.success)
+    failed = sum(1 for r in results if not r.success)
+
+    print(f"Total: {len(results)}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+
+    if failed > 0:
+        print(f"\nFailed tests:")
+        for r in results:
+            if not r.success:
+                print(f"  - {r.name}: {r.error[:100]}")
+
+    if total_elapsed > 0:
+        print(f"\nTotal time: {_timer_str(total_elapsed)}")
+
+    # Per-test details
+    print(f"\nDetails:")
+    for r in results:
+        status = "PASS" if r.success else "FAIL"
+        print(f"  [{status}] {r.name} ({_timer_str(r.elapsed)})")
+
+
+def save_report(results: list[TestResult], output_path: str = "test_report.txt"):
+    """Save test report to file."""
+    with open(output_path, "w") as f:
+        f.write("VerilogMaker Generation Test Report\n")
+        f.write("=" * 60 + "\n\n")
+
+        for r in results:
+            f.write(f"Test: {r.name}\n")
+            f.write(f"Spec: {r.spec}\n")
+            f.write(f"Status: {'PASS' if r.success else 'FAIL'}\n")
+            f.write(f"Time: {r.elapsed:.0f}s\n")
+            f.write(f"Syntax: {'PASS' if r.syntax_pass else 'FAIL'}\n")
+            if r.error:
+                f.write(f"Error: {r.error}\n")
+            if r.output_file:
+                f.write(f"Output: {r.output_file}\n")
+            f.write("\n")
+
+            # Include generated code if available
+            if r.verilog:
+                f.write("Generated Verilog:\n")
+                f.write("-" * 40 + "\n")
+                f.write(r.verilog)
+                f.write("\n" + "-" * 40 + "\n\n")
+
+        # Summary
+        passed = sum(1 for r in results if r.success)
+        f.write(f"\nSummary: {passed}/{len(results)} passed\n")
+
+
+def main():
+    """Parse arguments and run tests."""
+    parser = argparse.ArgumentParser(description="Test Verilog generation pipeline")
+    parser.add_argument(
+        "--spec",
+        type=str,
+        help="Run a single test with this specification",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Run all predefined tests",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Show generated Verilog code",
+    )
+    parser.add_argument(
+        "--model",
+        "-m",
+        type=str,
+        default="gemma4:e4b",
+        help="Ollama model to use (default: gemma4:e4b, alternatives: qwen3.5:9b)",
+    )
+    parser.add_argument(
+        "--report",
+        type=str,
+        default="test_report.txt",
+        help="Save report to this file",
+    )
+    args = parser.parse_args()
+
+    if not args.spec and not args.all:
+        parser.print_help()
+        print("\nError: Specify --spec or --all")
+        sys.exit(1)
+
+    # Run tests
+    if args.spec:
+        results = [run_single_test(args.spec, verbose=args.verbose)]
+    else:
+        results = run_all_tests(verbose=args.verbose)
+
+    # Save report
+    save_report(results, args.report)
+    print(f"\nReport saved to: {args.report}")
+
+    # Exit with appropriate code
+    passed = sum(1 for r in results if r.success)
+    sys.exit(0 if passed == len(results) else 1)
+
+
+if __name__ == "__main__":
+    main()

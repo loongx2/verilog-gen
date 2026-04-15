@@ -46,9 +46,9 @@ def cli():
 @click.argument("specification", required=False)
 @click.option("--file", "-f", "spec_file", type=click.Path(exists=True),
               help="Read specification from file")
-@click.option("--model", "-m", default=None, help="Ollama model to use")
+@click.option("--model", "-m", default=None,
+              help="Ollama model to use (default: gemma4:e4b, alternatives: qwen3.5:9b)")
 @click.option("--output-dir", "-o", default=None, help="Output directory")
-@click.option("--max-plans", default=None, type=int, help="Number of plans to generate")
 @click.option("--max-attempts", default=None, type=int, help="Maximum code generation attempts")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
 def generate(
@@ -56,13 +56,12 @@ def generate(
     spec_file: str,
     model: str,
     output_dir: str,
-    max_plans: int,
     max_attempts: int,
     verbose: bool
 ):
     """
     Generate Verilog code from a specification.
-    
+
     SPECIFICATION is a natural language description of the hardware module.
     Example: verilog-make "Create a 4-bit up counter with enable"
     """
@@ -70,67 +69,64 @@ def generate(
     if not specification and not spec_file:
         console.print("[red]Error: Provide a specification or use --file[/red]")
         return
-    
+
     if spec_file:
         specification = Path(spec_file).read_text().strip()
-    
+
     # Configure
     config = Config.from_env()
     if model:
         config.model = model
     if output_dir:
         config.output_dir = output_dir
-    if max_plans:
-        config.max_plans = max_plans
     if max_attempts:
         config.max_code_attempts = max_attempts
-    
+
     setup_logging(
         log_level="DEBUG" if verbose else config.log_level,
         log_file=config.log_file
     )
-    
+
     # Display specification
     console.print(Panel(
         f"[cyan]{specification}[/cyan]",
-        title="Specification",
+        title=f"Specification (model: {config.model})",
         border_style="blue"
     ))
-    
+
     # Initialize framework
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         console=console
     ) as progress:
-        
+
         task = progress.add_task("Initializing VerilogMaker...", total=None)
-        
+
         vm = VerilogMaker(
             ollama_base_url=config.ollama_base_url,
             model=config.model,
             output_dir=config.output_dir,
             persist_kb=config.kb_persist,
             kb_dir=config.kb_dir,
-            max_plans=config.max_plans,
             max_code_attempts=config.max_code_attempts,
             max_debug_iterations=config.max_debug_iterations,
             temperature=config.temperature
         )
-        
+
         progress.update(task, description="Checking Ollama connection...")
-        
+
         if not vm.check_ollama_connection():
             console.print("[red]Error: Cannot connect to Ollama server[/red]")
             console.print("Make sure Ollama is running: ollama serve")
             console.print(f"Pull the model: [yellow]ollama pull {config.model}[/yellow]")
             return
-        
+
         progress.update(task, description="Generating Verilog code...")
-        
+
         # Generate code
         result = vm.generate(specification)
-    
+
     # Display results
     _display_result(result, verbose)
 
