@@ -66,15 +66,30 @@ class PlannerAgent(BaseReActAgent):
                 parameters={"result": llm_output},
                 tool_name=None
             )
-        
+
         tool_name = action_match.group(1)
-        params_str = action_match.group(2)
-        
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"result": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
         try:
-            params = json.loads("{" + params_str + "}")
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"content": params_str}
         except json.JSONDecodeError:
-            params = {"content": params_str}
-        
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
         return Action(
             action_type=ActionType.PLAN,
             parameters=params,
@@ -152,15 +167,30 @@ class CoderAgent(BaseReActAgent):
                 parameters={"code": llm_output},
                 tool_name=None
             )
-        
+
         tool_name = action_match.group(1)
-        params_str = action_match.group(2)
-        
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"code": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
         try:
-            params = json.loads("{" + params_str + "}")
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"code": params_str}
         except json.JSONDecodeError:
-            params = {"content": params_str}
-        
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
         return Action(
             action_type=ActionType.GENERATE_CODE,
             parameters=params,
@@ -249,15 +279,30 @@ class JudgeAgent(BaseReActAgent):
                 parameters={"verdict": llm_output},
                 tool_name=None
             )
-        
+
         tool_name = action_match.group(1)
-        params_str = action_match.group(2)
-        
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"verdict": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first (LLM may output {"code": "..."})
         try:
-            params = json.loads("{" + params_str + "}")
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"code": params_str}
         except json.JSONDecodeError:
-            params = {"content": params_str}
-        
+            # Fallback: wrap in braces for key-value format without outer braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
         return Action(
             action_type=ActionType.CHECK_SYNTAX,
             parameters=params,
@@ -342,21 +387,36 @@ class ReflexionAgent(BaseReActAgent):
                 parameters={"fix": llm_output},
                 tool_name=None
             )
-        
+
         tool_name = action_match.group(1)
-        params_str = action_match.group(2)
-        
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"fix": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
         try:
-            params = json.loads("{" + params_str + "}")
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"content": params_str}
         except json.JSONDecodeError:
-            params = {"content": params_str}
-        
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
         return Action(
             action_type=ActionType.REFLECT,
             parameters=params,
             tool_name=tool_name
         )
-    
+
     def propose_fix(
         self,
         original_code: str,
@@ -436,21 +496,36 @@ class DebugAgent(BaseReActAgent):
                 parameters={"debug_result": llm_output},
                 tool_name=None
             )
-        
+
         tool_name = action_match.group(1)
-        params_str = action_match.group(2)
-        
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"debug_result": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
         try:
-            params = json.loads("{" + params_str + "}")
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"content": params_str}
         except json.JSONDecodeError:
-            params = {"content": params_str}
-        
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
         return Action(
             action_type=ActionType.DEBUG,
             parameters=params,
             tool_name=tool_name
         )
-    
+
     def debug_failure(
         self,
         dut_code: str,

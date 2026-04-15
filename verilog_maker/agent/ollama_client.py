@@ -149,6 +149,10 @@ class OllamaClient:
         """List available models in Ollama."""
         try:
             response = self._client.list()
+            # Newer ollama Python client returns ListResponse with .models attribute
+            if hasattr(response, 'models'):
+                return [m.model for m in response.models]
+            # Fallback for older dict-based response
             return [m["name"] for m in response.get("models", [])]
         except Exception:
             return []

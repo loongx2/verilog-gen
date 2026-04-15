@@ -59,21 +59,30 @@ class VerilogKnowledgeBase:
             raise ImportError("faiss-cpu not installed. Run: pip install faiss-cpu")
         if not HAS_SENTENCE_TRANSFORMERS:
             raise ImportError("sentence-transformers not installed. Run: pip install sentence-transformers")
-        
+
         self.embedding_model_name = embedding_model
         self.dimension = dimension
         self.persist_dir = persist_dir
-        
+
         # Initialize embedding model
-        self._encoder = SentenceTransformer(embedding_model)
-        
+        import logging
+        transformers_logger = logging.getLogger("sentence_transformers.SentenceTransformer")
+        transformers_logger.setLevel(logging.WARNING)  # Suppress info messages like device selection
+
+        # Try offline-first to speed up startup after first download
+        try:
+            self._encoder = SentenceTransformer(embedding_model, local_files_only=True)
+        except (OSError, ValueError):
+            # Fallback to online mode if model not cached yet
+            self._encoder = SentenceTransformer(embedding_model)
+
         # Initialize FAISS index (L2 distance)
         self._index = faiss.IndexFlatL2(dimension)
-        
+
         # Storage for documents
         self._documents: list[dict] = []
         self._metadata: list[dict] = []
-        
+
         # Load persisted data if exists
         if persist_dir and os.path.exists(persist_dir):
             self._load(persist_dir)
@@ -180,18 +189,28 @@ class VerilogKnowledgeBase:
         return sorted(all_results, key=lambda x: x["score"])
 
     def load_default_knowledge(self):
-        """Load built-in Verilog knowledge base with common patterns and snippets."""
+        """Load built-in Verilog knowledge base with common patterns and snippets.
+
+        Only adds default documents if the knowledge base is currently empty
+        (i.e., nothing was loaded from persistence). This prevents duplicate
+        documents on subsequent runs.
+        """
+        # Skip if already populated (loaded from persistence)
+        if self._index.ntotal > 0:
+            logger.debug(f"Knowledge base already has {self._index.ntotal} documents, skipping defaults")
+            return
+
         knowledge_entries = self._get_default_knowledge()
-        
+
         for entry in knowledge_entries:
             self.add_document(
                 text=entry["text"],
                 category=entry["category"],
                 metadata=entry.get("metadata", {})
             )
-        
+
         logger.info(f"Loaded {len(knowledge_entries)} default knowledge entries")
-        
+
         # Persist if configured
         if self.persist_dir:
             self._save(self.persist_dir)

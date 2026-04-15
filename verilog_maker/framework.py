@@ -18,6 +18,19 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
 
+# Suppress transformers/accelerate stderr noise before they are imported
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+os.environ["ACCELERATE_LOG_LEVEL"] = "warning"
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
+# Suppress noisy library INFO logs
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
+logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
+logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
+logging.getLogger("accelerate").setLevel(logging.WARNING)
+logging.getLogger("faiss").setLevel(logging.WARNING)
+
 from verilog_maker.agent.react_engine import ToolRegistry, Observation
 from verilog_maker.agent.ollama_client import OllamaClient
 from verilog_maker.agent.multi_agent import (
@@ -331,34 +344,39 @@ class VerilogMaker:
         return result
 
     def _stage_code(self, result: GenerationResult) -> GenerationResult:
-        """Stage 3: Synthesize Verilog code from the selected plan."""
+        """Stage 3: Synthesize Verilog code from the selected plan.
+
+        The LLM generates code, and if syntax errors are found, the LLM
+        Reflexion agent proposes AND applies fixes automatically.
+        No human intervention — the LLM closes the error-fix-verify loop.
+        """
         result.pipeline_stage = PipelineStage.CODE
         logger.info("Stage 3: Generating code...")
-        
+
         # Build knowledge context
         knowledge_text = "\n\n".join(
             f"[{k['category']}] {k['text']}"
             for k in result.retrieved_knowledge[:5]
         )
-        
+
         for attempt in range(self.max_code_attempts):
             logger.info(f"Code attempt {attempt + 1}/{self.max_code_attempts}")
-            
+
             # Generate code
             code = self.coder.generate_code(
                 specification=result.specification,
                 plan=result.selected_plan,
                 retrieved_knowledge=knowledge_text
             )
-            
+
             if code:
                 result.verilog_code = code
-                
+
                 # Quick syntax check
                 syntax_obs = self.tool_registry.execute(
                     "check_syntax", code=code
                 )
-                
+
                 if syntax_obs.success:
                     logger.info(f"Code generation succeeded on attempt {attempt + 1}")
                     result.diagnostics["syntax_pass"] = True
@@ -369,17 +387,55 @@ class VerilogMaker:
                     result.error_messages.append(
                         f"Attempt {attempt+1}: {syntax_obs.content[:200]}"
                     )
-                    
-                    # Get fix from reflexion
-                    fix = self.reflexion.propose_fix(
+
+                    # LLM Reflexion: propose AND apply fix automatically
+                    logger.info(f"LLM Reflexion fixing attempt {attempt + 1}...")
+                    fixed_code = self.reflexion.propose_fix(
                         original_code=code,
                         error_info=syntax_obs.content
                     )
-                    
-                    logger.info(f"Proposed fix: {fix[:200]}...")
-        
+
+                    # The LLM returns a description + the fixed code.
+                    # We need to extract the Verilog from the response and use it.
+                    extracted_code = self._extract_verilog_from_response(fixed_code)
+                    if extracted_code:
+                        logger.info(f"Reflexion applied fixed code ({len(extracted_code)} chars)")
+                        # Re-check the LLM-fixed code
+                        recheck_obs = self.tool_registry.execute(
+                            "check_syntax", code=extracted_code
+                        )
+                        if recheck_obs.success:
+                            result.verilog_code = extracted_code
+                            result.diagnostics["syntax_pass"] = True
+                            result.diagnostics["reflexion_fix_applied"] = True
+                            logger.info(f"Reflexion fix succeeded on attempt {attempt + 1}")
+                            return result
+                        else:
+                            logger.warning(f"Reflexion fix also failed: {recheck_obs.content[:200]}")
+                            result.error_messages.append(
+                                f"Reflexion fix failed: {recheck_obs.content[:200]}"
+                            )
+                            # Continue loop with the fixed code as new baseline
+                            result.verilog_code = extracted_code
+                    else:
+                        logger.warning("Reflexion did not produce valid Verilog code")
+
         logger.warning("All code attempts failed")
         return result
+
+    @staticmethod
+    def _extract_verilog_from_response(text: str) -> Optional[str]:
+        """Extract Verilog module from LLM reflexion response.
+
+        The LLM may return a mix of explanation text and code.
+        We extract the complete module block.
+        """
+        # Look for module ... endmodule block
+        import re
+        match = re.search(r'(module\s+\w+.*?endmodule)', text, re.DOTALL)
+        if match:
+            return match.group(1)
+        return None
 
     def _stage_judge(self, result: GenerationResult) -> GenerationResult:
         """Stage 4: Validate code quality."""
@@ -463,12 +519,16 @@ class VerilogMaker:
         return str(v_file)
 
     def check_ollama_connection(self) -> bool:
-        """Verify Ollama is running and model is available."""
-        if not self.llm_client.check_connection():
+        """Verify Ollama is running and model is available.
+
+        Makes a single API call to list_models() which also verifies connectivity.
+        """
+        try:
+            models = self.llm_client.list_models()
+        except Exception:
             logger.error("Cannot connect to Ollama server")
             return False
-        
-        models = self.llm_client.list_models()
+
         if self.model not in models:
             logger.warning(
                 f"Model '{self.model}' not found in Ollama. "
@@ -476,6 +536,6 @@ class VerilogMaker:
             )
             logger.info(f"Pull the model with: ollama pull {self.model}")
             return False
-        
+
         logger.info(f"Connected to Ollama with model: {self.model}")
         return True

@@ -90,15 +90,42 @@ class ToolRegistry:
     def list_tools(self) -> list[str]:
         return list(self._tools.keys())
 
+    def has(self, name: str) -> bool:
+        return name in self._tools
+
     def execute(self, name: str, **kwargs) -> Observation:
         tool = self.get(name)
         if tool is None:
             return Observation(success=False, content=f"Tool '{name}' not found")
         try:
-            result = tool.execute(**kwargs)
+            # Normalize parameter names: some tools expect 'code' specifically
+            normalized = dict(kwargs)
+            if "verilog" in normalized and "code" not in normalized:
+                normalized["code"] = normalized.pop("verilog")
+            if "verilog_code" in normalized and "code" not in normalized:
+                normalized["code"] = normalized.pop("verilog_code")
+            if "content" in normalized and "code" not in normalized:
+                # If the only param is 'content' and tool needs 'code', map it
+                result = tool.execute(**normalized)
+                if isinstance(result, Observation):
+                    return result
+                return Observation(success=True, content=str(result))
+
+            result = tool.execute(**normalized)
             if isinstance(result, Observation):
                 return result
             return Observation(success=True, content=str(result))
+        except TypeError as e:
+            # If tool.execute() still got wrong params, try passing code directly
+            if "code" in kwargs:
+                try:
+                    result = tool.execute(kwargs["code"])
+                    if isinstance(result, Observation):
+                        return result
+                    return Observation(success=True, content=str(result))
+                except Exception:
+                    pass
+            return Observation(success=False, content=f"Tool error: {str(e)}")
         except Exception as e:
             return Observation(success=False, content=f"Tool error: {str(e)}")
 
@@ -153,12 +180,12 @@ class BaseReActAgent(ABC):
     def _build_prompt(self, task: str, observations: list[Observation]) -> str:
         """Build the prompt for the LLM including context and history."""
         prompt_parts = []
-        prompt_parts.append(self.get_system_prompt())
+        # System prompt is passed separately to llm_client.generate() as `system`
         prompt_parts.append(f"\n## Task\n{task}\n")
-        
+
         if self.context:
             prompt_parts.append(f"\n## Context\n{self.context}\n")
-        
+
         # Add history of ReAct steps
         if self.history:
             prompt_parts.append("\n## Previous Steps\n")
@@ -171,42 +198,43 @@ class BaseReActAgent(ABC):
                     status = "Success" if step.observation.success else "Failed"
                     prompt_parts.append(f"  Observation [{status}]: {step.observation.content}")
                 prompt_parts.append("")
-        
+
         # Add recent observations
         if observations:
             prompt_parts.append("\n## Latest Observations\n")
             for obs in observations:
                 status = "Success" if obs.success else "Failed"
                 prompt_parts.append(f"[{status}] {obs.content}")
-        
+
         prompt_parts.append("\n## Next Step\n")
         prompt_parts.append("Think about what to do next, then specify an action.")
         prompt_parts.append("Format: Thought: <reasoning> | Action: <tool_name>(<parameters>)")
-        
+        prompt_parts.append(f"When done, use: Action: terminate({{\"result\": \"<your final output>\"}})")
+
         return "\n".join(prompt_parts)
 
     def step(self, task: str, observations: list[Observation]) -> ReActStep:
         """
         Execute one ReAct step: Thought -> Action -> Observation.
-        
+
         Returns a ReActStep containing the thought, action taken, and observation.
         """
-        # Build prompt
+        # Build prompt (system prompt passed separately to avoid duplication)
         prompt = self._build_prompt(task, observations)
-        
+
         # Get LLM response (Thought + Action)
         llm_output = self.llm_client.generate(
             prompt=prompt,
             model=self.model,
             system=self.get_system_prompt()
         )
-        
+
         # Parse Thought
         thought = self.parse_thought(llm_output)
-        
+
         # Parse Action
         action = self.parse_action(llm_output)
-        
+
         # Execute Action and get Observation
         observation = None
         if action and action.tool_name:
@@ -214,61 +242,78 @@ class BaseReActAgent(ABC):
                 action.tool_name,
                 **action.parameters
             )
-        
+
         # Create step record
         step = ReActStep(thought=thought, action=action, observation=observation)
         self.history.append(step)
-        
+
         logger.debug(f"Agent '{self.name}' step: {step}")
         return step
 
     def run(self, task: str, initial_context: str = "") -> list[ReActStep]:
         """
         Run the full ReAct loop until task completion or max steps.
-        
+
         This implements the microagent pattern from the MAKER paper:
         - Each agent has a narrow, well-defined scope
         - Steps are validated locally before proceeding
         - Errors are contained and don't propagate
-        
+
         Args:
             task: The task description for this agent
             initial_context: Additional context (retrieved knowledge, specs, etc.)
-            
+
         Returns:
             List of all ReActSteps taken during execution
         """
         self.context = initial_context
         self.history = []
-        
+
         logger.info(f"Agent '{self.name}' starting task: {task[:100]}...")
-        
+
         all_observations: list[Observation] = []
-        
+
         for step_num in range(self.max_steps):
             # Execute one step
             step = self.step(task, all_observations)
-            
-            # Check if we should terminate
+
+            # Check if agent signaled termination
             if step.action and step.action.action_type == ActionType.TERMINATE:
                 logger.info(f"Agent '{self.name}' terminated at step {step_num + 1}")
+                # Store the final result as an observation so get_final_output() can retrieve it
+                result_content = str(step.action.parameters.get("result", step.action.parameters.get("plan", step.action.parameters.get("code", ""))))
+                step.observation = Observation(success=True, content=result_content)
                 break
-            
+
             if step.observation:
                 all_observations.append(step.observation)
-            
-            # Check for terminal failure
-            if not step.observation or not step.observation.success:
-                if step_num >= self.max_steps - 1:
-                    logger.warning(f"Agent '{self.name}' reached max steps without success")
-                    break
-        
+
+            # Log progress on last step
+            if step_num == self.max_steps - 1:
+                logger.warning(
+                    f"Agent '{self.name}' reached max steps ({self.max_steps}) "
+                    f"without explicit termination. Using last response as output."
+                )
+
         return self.history
 
     def get_final_output(self) -> Optional[str]:
         """Extract the final output from the agent's execution."""
-        # Look for the last successful observation with content
+        # First, look for an observation set during termination
         for step in reversed(self.history):
-            if step.observation and step.observation.success:
+            if step.observation and step.observation.success and step.observation.content:
                 return step.observation.content
+
+        # Fallback: return the raw LLM output from the last step
+        if self.history:
+            last_step = self.history[-1]
+            # If there was an action but no observation, return the action parameters
+            if last_step.action and last_step.action.parameters:
+                return str(last_step.action.parameters.get(
+                    "result",
+                    last_step.action.parameters.get(
+                        "plan",
+                        last_step.action.parameters.get("code", str(last_step.action.parameters))
+                    )
+                ))
         return None
