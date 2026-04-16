@@ -11,8 +11,7 @@ class Config:
     """Configuration for the VerilogMaker framework."""
 
     # LLM Configuration
-    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    model: str = os.getenv("VERILOG_MODEL", "qwen3.5:9b")
+    model: str = os.getenv("VERILOG_MODEL", "gemini-2.5-flash")
     temperature: float = 0.7
     max_tokens: int = 4096
 
@@ -41,7 +40,6 @@ class Config:
     def from_env(cls) -> "Config":
         """Load configuration from environment variables."""
         return cls(
-            ollama_base_url=os.getenv("OLLAMA_BASE_URL", cls.ollama_base_url),
             model=os.getenv("VERILOG_MODEL", cls.model),
             temperature=float(os.getenv("VERILOG_TEMPERATURE", cls.temperature)),
             max_tokens=int(os.getenv("VERILOG_MAX_TOKENS", cls.max_tokens)),
@@ -54,7 +52,6 @@ class Config:
     def to_dict(self) -> dict:
         """Convert configuration to dictionary."""
         return {
-            "ollama_base_url": self.ollama_base_url,
             "model": self.model,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,

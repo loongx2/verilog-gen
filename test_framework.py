@@ -179,19 +179,18 @@ def test_framework_initialization():
     print("  Initializing VerilogMaker (this loads the knowledge base)...")
     try:
         vm = VerilogMaker(
-            ollama_base_url="http://localhost:11434",
-            model="gemma4:e4b",
+            model="gemini-2.5-flash",
             output_dir="output"
         )
         print("  Framework initialized OK")
         print(f"  Knowledge base size: {vm.knowledge_base.size}")
         print(f"  Available tools: {vm.tool_registry.list_tools()}")
 
-        # Check Ollama connection
+        # Check Gemini connection
         if vm.check_ollama_connection():
-            print("  Ollama connection: OK")
+            print("  Gemini API connection: OK")
         else:
-            print("  Ollama connection: NOT AVAILABLE (run 'ollama serve')")
+            print("  Gemini API connection: NOT AVAILABLE (check GOOGLE_API_KEY)")
 
         return True
     except Exception as e:

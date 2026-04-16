@@ -277,11 +277,27 @@ class BaseReActAgent(ABC):
             # Execute one step
             step = self.step(task, all_observations)
 
-            # Check if agent signaled termination
-            if step.action and step.action.action_type == ActionType.TERMINATE:
+            # Check if agent signaled termination (by action_type OR tool_name)
+            is_terminate = (
+                step.action
+                and (
+                    step.action.action_type == ActionType.TERMINATE
+                    or (step.action.tool_name and step.action.tool_name.lower() == "terminate")
+                )
+            )
+            if is_terminate:
                 logger.info(f"Agent '{self.name}' terminated at step {step_num + 1}")
                 # Store the final result as an observation so get_final_output() can retrieve it
-                result_content = str(step.action.parameters.get("result", step.action.parameters.get("plan", step.action.parameters.get("code", ""))))
+                result_content = str(step.action.parameters.get(
+                    "result",
+                    step.action.parameters.get(
+                        "plan",
+                        step.action.parameters.get(
+                            "code",
+                            step.action.parameters.get("fix", "")
+                        )
+                    )
+                ))
                 step.observation = Observation(success=True, content=result_content)
                 break
 
@@ -299,9 +315,16 @@ class BaseReActAgent(ABC):
 
     def get_final_output(self) -> Optional[str]:
         """Extract the final output from the agent's execution."""
-        # First, look for an observation set during termination
+        # Look for the observation set on a TERMINATE step
         for step in reversed(self.history):
-            if step.observation and step.observation.success and step.observation.content:
+            is_terminate = (
+                step.action
+                and (
+                    step.action.action_type == ActionType.TERMINATE
+                    or (step.action.tool_name and step.action.tool_name.lower() == "terminate")
+                )
+            )
+            if is_terminate and step.observation and step.observation.content:
                 return step.observation.content
 
         # Fallback: return the raw LLM output from the last step
@@ -313,7 +336,10 @@ class BaseReActAgent(ABC):
                     "result",
                     last_step.action.parameters.get(
                         "plan",
-                        last_step.action.parameters.get("code", str(last_step.action.parameters))
+                        last_step.action.parameters.get(
+                            "code",
+                            last_step.action.parameters.get("fix", str(last_step.action.parameters))
+                        )
                     )
                 ))
         return None

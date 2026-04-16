@@ -32,7 +32,7 @@ logging.getLogger("accelerate").setLevel(logging.WARNING)
 logging.getLogger("faiss").setLevel(logging.WARNING)
 
 from verilog_maker.agent.react_engine import ToolRegistry, Observation
-from verilog_maker.agent.ollama_client import OllamaClient
+from verilog_maker.agent.gemini_client import GeminiClient
 from verilog_maker.agent.multi_agent import CoderAgent, ReflexionAgent, DebugAgent
 from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
 from verilog_maker.tools.verilog_tools import (
@@ -102,8 +102,7 @@ class VerilogMaker:
 
     def __init__(
         self,
-        ollama_base_url: str = "http://localhost:11434",
-        model: str = "qwen3.5:9b",
+        model: str = "gemini-2.5-flash",
         output_dir: str = "output",
         persist_kb: bool = True,
         kb_dir: str = "knowledge_base",
@@ -120,8 +119,7 @@ class VerilogMaker:
         self.max_debug_iterations = max_debug_iterations
 
         # Initialize LLM client
-        self.llm_client = OllamaClient(
-            base_url=ollama_base_url,
+        self.llm_client = GeminiClient(
             default_model=model,
             temperature=temperature
         )
@@ -413,20 +411,9 @@ class VerilogMaker:
         return str(v_file)
 
     def check_ollama_connection(self) -> bool:
-        """Verify Ollama is running and model is available."""
+        """Verify Gemini API is accessible."""
         try:
-            models = self.llm_client.list_models()
+            return self.llm_client.check_connection()
         except Exception:
-            logger.error("Cannot connect to Ollama server")
+            logger.error("Cannot connect to Gemini API")
             return False
-
-        if self.model not in models:
-            logger.warning(
-                f"Model '{self.model}' not found in Ollama. "
-                f"Available models: {models}"
-            )
-            logger.info(f"Pull the model with: ollama pull {self.model}")
-            return False
-
-        logger.info(f"Connected to Ollama with model: {self.model}")
-        return True

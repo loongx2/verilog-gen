@@ -89,14 +89,21 @@ class CoderAgent(BaseReActAgent):
         """
         Generate Verilog code from a specification.
 
+        Uses a direct LLM call rather than the ReAct loop to avoid
+        the brittle Verilog-inside-JSON encoding problem that breaks
+        Action: terminate({"result": "...code..."}) parsing.
+
         Args:
             specification: Module specification
 
         Returns:
             Generated Verilog code
         """
-        self.run(specification)
-        return self.get_final_output() or ""
+        return self.llm_client.generate(
+            prompt=specification,
+            model=self.model,
+            system=self.get_system_prompt()
+        )
 
 
 class ReflexionAgent(BaseReActAgent):
@@ -184,21 +191,19 @@ class ReflexionAgent(BaseReActAgent):
             "error": error_info
         })
 
-        task = f"""
-        The following code failed with these errors:
+        task = (
+            f"The following Verilog code failed with these errors:\n\n"
+            f"ERROR INFORMATION:\n{error_info}\n\n"
+            f"ORIGINAL CODE:\n{original_code}\n\n"
+            f"Return the complete fixed Verilog module."
+        )
 
-        ERROR INFORMATION:
-        {error_info}
-
-        ORIGINAL CODE:
-        {original_code}
-
-        Analyze the failure and propose a specific fix.
-        Return the complete fixed Verilog module.
-        """
-
-        self.run(task)
-        return self.get_final_output() or ""
+        # Direct LLM call — avoid ReAct-loop JSON encoding issues
+        return self.llm_client.generate(
+            prompt=task,
+            model=self.model,
+            system=self.get_system_prompt()
+        )
 
 
 class DebugAgent(BaseReActAgent):

@@ -13,7 +13,7 @@ Examples:
     python test_generation.py --spec "Create a 4-bit counter"
     python test_generation.py --all
     python test_generation.py --all --verbose
-    python test_generation.py --all --model qwen3.5:9b
+    python test_generation.py --all --model gemini-2.5-flash
 """
 
 import argparse
@@ -91,56 +91,31 @@ TEST_SPECS = [
     },
     {
         "name": "I2C controller",
-        "spec": (
-            "Create an I2C master controller module with the following interface and behavior:\n"
-            "- Parameters: SCL_CLOCK_DIV (default 250 for 100kHz from 25MHz clock)\n"
-            "- Ports: clk, rst_n (synchronous active-low reset), i2c_scl (inout), i2c_sda (inout), "
-            "start (input), stop (input), addr (7-bit input), rw (1-bit input for read/write), "
-            "tx_data (8-bit input), rx_data (8-bit output), done (output), ack (output), "
-            "error (output for NAK detection)\n"
-            "- Implement standard I2C protocol: start condition, 7-bit address + R/W bit, "
-            "data transfer with ACK/NAK handling, stop condition\n"
-            "- Use synchronous active-low reset, non-blocking assignments for sequential logic, "
-            "and parameter-based SCL clock generation"
-        ),
+        "spec": """Create an I2C master controller module with the following interface and behavior:
+- Parameters: SCL_CLOCK_DIV (default 250 for 100kHz from 25MHz clock)
+- Ports: clk, rst_n (synchronous active-low reset), i2c_scl (inout), i2c_sda (inout), start (input), stop (input), addr (7-bit input), rw (1-bit input for read/write), tx_data (8-bit input), rx_data (8-bit output), done (output), ack (output), error (output for NAK detection)
+- Implement standard I2C protocol: start condition, 7-bit address + R/W bit, data transfer with ACK/NAK handling, stop condition
+- Use synchronous active-low reset, non-blocking assignments for sequential logic, and parameter-based SCL clock generation""",
     },
     {
         "name": "UART controller",
-        "spec": (
-            "Create a UART transmitter and receiver module (combined UART controller) "
-            "with the following interface and behavior:\n"
-            "- Parameters: CLK_FREQ (default 50_000_000), BAUD_RATE (default 115_200)\n"
-            "- Ports: clk, rst_n (synchronous active-low reset), "
-            "uart_tx (output), uart_rx (input), "
-            "tx_start (input), tx_data (8-bit input), tx_done (output), "
-            "rx_data (8-bit output), rx_valid (output), rx_error (output for framing/parity error)\n"
-            "- Implement 8-N-1 UART protocol (8 data bits, no parity, 1 stop bit)\n"
-            "- Transmitter: shift out data LSB-first on tx_start, assert tx_done when complete\n"
-            "- Receiver: detect start bit on falling edge of uart_rx, sample at center of each bit, "
-            "assemble 8 bits, assert rx_valid on stop bit\n"
-            "- Use synchronous active-low reset, non-blocking assignments for sequential logic"
-        ),
+        "spec": """Create a UART transmitter and receiver module (combined UART controller) with the following interface and behavior:
+- Parameters: CLK_FREQ (default 50_000_000), BAUD_RATE (default 115_200)
+- Ports: clk, rst_n (synchronous active-low reset), uart_tx (output), uart_rx (input), tx_start (input), tx_data (8-bit input), tx_done (output), rx_data (8-bit output), rx_valid (output), rx_error (output for framing/parity error)
+- Implement 8-N-1 UART protocol (8 data bits, no parity, 1 stop bit)
+- Transmitter: shift out data LSB-first on tx_start, assert tx_done when complete
+- Receiver: detect start bit on falling edge of uart_rx, sample at center of each bit, assemble 8 bits, assert rx_valid on stop bit
+- Use synchronous active-low reset, non-blocking assignments for sequential logic""",
     },
     {
         "name": "Quad SPI controller",
-        "spec": (
-            "Create a Quad SPI (QSPI) controller module with the following interface and behavior:\n"
-            "- Parameters: CLK_FREQ (default 50_000_000), SPI_CLOCK_DIV (default 4)\n"
-            "- Ports: clk, rst_n (synchronous active-low reset), "
-            "spi_sck (output), spi_cs_n (output), "
-            "spi_io (4-bit inout for MOSI/MISO/IO2/IO3), "
-            "start (input), mode (2-bit input: 00=single, 01=dual, 10=quad), "
-            "cmd (8-bit input for command byte), addr (24-bit input), "
-            "tx_data (32-bit input), rx_data (32-bit output), "
-            "length (5-bit input for data length in bytes), "
-            "done (output), busy (output)\n"
-            "- Implement SPI modes: single (MOSI/MISO), dual (2-bit IO), quad (4-bit IO)\n"
-            "- Support command phase (8-bit), address phase (24-bit), and data phase "
-            "(variable length up to 32 bytes)\n"
-            "- Use a state machine (FSM) for protocol sequencing\n"
-            "- Use synchronous active-low reset, non-blocking assignments for sequential logic, "
-            "and explicit state encoding with localparam"
-        ),
+        "spec": """Create a Quad SPI (QSPI) controller module with the following interface and behavior:
+- Parameters: CLK_FREQ (default 50_000_000), SPI_CLOCK_DIV (default 4)
+- Ports: clk, rst_n (synchronous active-low reset), spi_sck (output), spi_cs_n (output), spi_io (4-bit inout for MOSI/MISO/IO2/IO3), start (input), mode (2-bit input: 00=single, 01=dual, 10=quad), cmd (8-bit input for command byte), addr (24-bit input), tx_data (32-bit input), rx_data (32-bit output), length (5-bit input for data length in bytes), done (output), busy (output)
+- Implement SPI modes: single (MOSI/MISO), dual (2-bit IO), quad (4-bit IO)
+- Support command phase (8-bit), address phase (24-bit), and data phase (variable length up to 32 bytes)
+- Use a state machine (FSM) for protocol sequencing
+- Use synchronous active-low reset, non-blocking assignments for sequential logic, and explicit state encoding with localparam""",
     },
 ]
 
@@ -228,7 +203,7 @@ def _generate_with_timeout(vm: VerilogMaker, specification: str, timeout: int) -
 
 def generate_and_validate(
     specification: str,
-    model: str = "qwen3.5:9b",
+    model: str = "gemini-2.5-flash",
     output_dir: str = "output/test_generation",
     max_attempts: int = 5,
     timeout: int = GENERATION_TIMEOUT,
@@ -256,7 +231,6 @@ def generate_and_validate(
         # Initialize framework
         _status("Loading knowledge base and tools...")
         vm = VerilogMaker(
-            ollama_base_url="http://localhost:11434",
             model=model,
             output_dir=output_dir,
             persist_kb=True,
@@ -266,10 +240,10 @@ def generate_and_validate(
             temperature=0.7,
         )
 
-        # Check Ollama connection
-        _status("Checking Ollama connection...")
+        # Check Gemini connection
+        _status("Checking Gemini connection...")
         if not vm.check_ollama_connection():
-            result.error = "Cannot connect to Ollama server"
+            result.error = "Cannot connect to Gemini API"
             result.elapsed = time.time() - start_time
             return result
 
@@ -458,8 +432,8 @@ def main():
         "--model",
         "-m",
         type=str,
-        default="qwen3.5:9b",
-        help="Ollama model to use (default: qwen3.5:9b, alternatives: gemma4:e4b)",
+        default="gemini-2.5-flash",
+        help="Gemini model to use (default: gemini-2.5-flash)",
     )
     parser.add_argument(
         "--report",

@@ -47,7 +47,7 @@ def cli():
 @click.option("--file", "-f", "spec_file", type=click.Path(exists=True),
               help="Read specification from file")
 @click.option("--model", "-m", default=None,
-              help="Ollama model to use (default: qwen3.5:9b, alternatives: gemma4:e4b)")
+              help="Gemini model to use (default: gemini-2.5-flash)")
 @click.option("--output-dir", "-o", default=None, help="Output directory")
 @click.option("--max-attempts", default=None, type=int, help="Maximum code generation attempts")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
@@ -104,7 +104,6 @@ def generate(
         task = progress.add_task("Initializing VerilogMaker...", total=None)
 
         vm = VerilogMaker(
-            ollama_base_url=config.ollama_base_url,
             model=config.model,
             output_dir=config.output_dir,
             persist_kb=config.kb_persist,
@@ -114,12 +113,11 @@ def generate(
             temperature=config.temperature
         )
 
-        progress.update(task, description="Checking Ollama connection...")
+        progress.update(task, description="Checking Gemini connection...")
 
         if not vm.check_ollama_connection():
-            console.print("[red]Error: Cannot connect to Ollama server[/red]")
-            console.print("Make sure Ollama is running: ollama serve")
-            console.print(f"Pull the model: [yellow]ollama pull {config.model}[/yellow]")
+            console.print("[red]Error: Cannot connect to Gemini API[/red]")
+            console.print("Make sure GOOGLE_API_KEY is set correctly.")
             return
 
         progress.update(task, description="Generating Verilog code...")
@@ -138,16 +136,15 @@ def check(model: str):
     config = Config.from_env()
     model_to_check = model or config.model
     
-    console.print(f"Checking Ollama connection to {config.ollama_base_url}...")
+    console.print(f"Checking Gemini API connection...")
     
     try:
         vm = VerilogMaker(
-            ollama_base_url=config.ollama_base_url,
             model=model_to_check
         )
         
         if vm.check_ollama_connection():
-            console.print(f"[green]✓[/green] Connected to Ollama")
+            console.print(f"[green]✓[/green] Connected to Gemini API")
             console.print(f"[green]✓[/green] Model '{model_to_check}' is available")
             
             models = vm.llm_client.list_models()
@@ -155,8 +152,8 @@ def check(model: str):
             for m in models:
                 console.print(f"  - {m}")
         else:
-            console.print(f"[red]✗[/red] Cannot connect to Ollama")
-            console.print("Make sure Ollama is running: ollama serve")
+            console.print(f"[red]✗[/red] Cannot connect to Gemini API")
+            console.print("Make sure GOOGLE_API_KEY is set correctly.")
             
     except Exception as e:
         console.print(f"[red]✗[/red] Error: {e}")
