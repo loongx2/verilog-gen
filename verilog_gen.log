@@ -85,3 +85,22 @@ I give up.
 2026-04-16 19:23:10,943 - verilog_gen.framework - INFO - Code generation succeeded on attempt 1 (syntax OK, lint warnings)
 2026-04-16 19:23:10,943 - verilog_gen.framework - INFO - Saved Verilog to output/design_20260416_192310.v
 2026-04-16 19:23:10,943 - verilog_gen.framework - INFO - Generation complete in 118.8s: success=True, file=output/design_20260416_192310.v
+2026-04-16 20:38:34,541 - verilog_gen.framework - INFO - Hybrid mode: coder=qwen3.5:9b (ollama), debug/reflexion=gemini-2.5-flash (gemini)
+2026-04-16 20:38:35,003 - verilog_gen.vector_db.knowledge_base - INFO - Knowledge base loaded from knowledge_base (20 documents)
+2026-04-16 20:38:35,058 - verilog_gen.framework - INFO - Tools registered: ['check_syntax', 'lint', 'simulate', 'debug', 'retrieve_knowledge']
+2026-04-16 20:38:35,058 - verilog_gen.framework - INFO - VerilogMaker initialized with backend=hybrid, model=gemini-2.5-flash
+2026-04-16 20:38:35,367 - verilog_gen.framework - INFO - Starting generation for: Create an AXI-lite slave...
+2026-04-16 20:38:35,367 - verilog_gen.framework - INFO - Retrieving knowledge...
+2026-04-16 20:38:35,681 - verilog_gen.framework - INFO - Retrieved 3 knowledge entries
+2026-04-16 20:38:35,681 - verilog_gen.framework - INFO - Generating code (max attempts: 5)...
+2026-04-16 20:38:35,681 - verilog_gen.framework - INFO - Code attempt 1/5
+2026-04-16 20:40:23,976 - verilog_gen.framework - WARNING - Syntax check failed (attempt 1): Syntax errors:
+/tmp/tmpr2bio9e5.v:151: error: rready is not a valid l-value in axi_lite_slave.
+/tmp/tmpr2bio9e5.v:21:      : rready is declared here as wire.
+Elaboration failed
+
+2026-04-16 20:40:23,977 - verilog_gen.framework - INFO - Reflexion fixing attempt 1...
+2026-04-16 20:40:23,977 - google_genai.models - INFO - AFC is enabled with max remote calls: 10.
+2026-04-16 20:40:37,536 - verilog_gen.framework - INFO - Reflexion fix succeeded on attempt 1 (lint: OK)
+2026-04-16 20:40:37,536 - verilog_gen.framework - INFO - Saved Verilog to output/design_20260416_204037.v
+2026-04-16 20:40:37,537 - verilog_gen.framework - INFO - Generation complete in 122.2s: success=True, file=output/design_20260416_204037.v

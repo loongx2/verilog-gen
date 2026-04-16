@@ -25,12 +25,15 @@ class OllamaClient:
     - codeqwen, llama3.2, etc.
     """
     
+    # Models that support the think=False / /no_think suppression
+    _THINKING_MODELS = ("qwen3", "qwq", "deepseek-r1", "deepseek-coder-v2")
+
     def __init__(
         self,
         base_url: str = "http://localhost:11434",
         default_model: str = "gemma4:e4b",
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: int = 16384,
         timeout: int = 120
     ):
         self.base_url = base_url
@@ -69,20 +72,38 @@ class OllamaClient:
         model_name = model or self.default_model
         temp = temperature if temperature is not None else self.temperature
         tokens = max_tokens or self.max_tokens
-        
+
+        # Detect reasoning/thinking models and suppress the thinking block.
+        # qwen3 and compatible models support think=False in options AND the
+        # /no_think prefix in the prompt — use both for maximum reliability.
+        is_thinking_model = any(
+            name in model_name.lower() for name in self._THINKING_MODELS
+        )
+
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-        
+
+        effective_prompt = prompt
+        if is_thinking_model:
+            # /no_think prefix disables chain-of-thought output on qwen3+ models
+            effective_prompt = "/no_think\n" + prompt
+
+        messages.append({"role": "user", "content": effective_prompt})
+
+        options: dict = {
+            "temperature": temp,
+            "num_predict": tokens,
+        }
+        if is_thinking_model:
+            # Ollama passes this to the model's template to suppress <think> blocks
+            options["think"] = False
+
         try:
             response = self._client.chat(
                 model=model_name,
                 messages=messages,
-                options={
-                    "temperature": temp,
-                    "num_predict": tokens,
-                }
+                options=options,
             )
             
             content = response["message"]["content"]
