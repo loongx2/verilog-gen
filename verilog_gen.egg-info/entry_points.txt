@@ -1,0 +1,2 @@
+[console_scripts]
+verilog_gen = verilog_gen.cli:cli

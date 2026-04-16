@@ -1,0 +1,302 @@
+"""
+Multi-Agent System for Verilog Generation.
+
+Simplified pipeline: Generate → Verify → Reflexion (fix errors).
+Removed: PlannerAgent, JudgeAgent.
+"""
+
+import json
+import re
+import logging
+from typing import Optional, Any
+
+from verilog_gen.agent.react_engine import (
+    BaseReActAgent, Thought, Action, Observation, ActionType, ToolRegistry
+)
+from verilog_gen.prompts.templates import (
+    CODER_SYSTEM_PROMPT,
+    REFLEXION_SYSTEM_PROMPT,
+    DEBUG_SYSTEM_PROMPT
+)
+
+logger = logging.getLogger(__name__)
+
+
+class CoderAgent(BaseReActAgent):
+    """
+    Generates production-quality Verilog code from a specification.
+
+    Direct generation with built-in syntax checking via tools.
+    """
+
+    def __init__(self, llm_client: Any, tool_registry: ToolRegistry, **kwargs):
+        super().__init__(
+            name="Coder",
+            role="Verilog RTL Design Engineer",
+            llm_client=llm_client,
+            tool_registry=tool_registry,
+            **kwargs
+        )
+
+    def get_system_prompt(self) -> str:
+        return CODER_SYSTEM_PROMPT
+
+    def parse_thought(self, llm_output: str) -> Thought:
+        thought_match = re.search(r"Thought:\s*(.+?)(?:\n|$)", llm_output)
+        reasoning = thought_match.group(1) if thought_match else "Writing Verilog code"
+        return Thought(reasoning=reasoning, next_step="Coding")
+
+    def parse_action(self, llm_output: str) -> Optional[Action]:
+        # Greedy (.+) captures to the LAST ) — Verilog has parens inside JSON
+        action_match = re.search(r"Action:\s*(\w+)\((.+)\)", llm_output, re.DOTALL)
+        if not action_match:
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"code": llm_output},
+                tool_name=None
+            )
+
+        tool_name = action_match.group(1)
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"code": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
+        try:
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"code": params_str}
+        except json.JSONDecodeError:
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
+        return Action(
+            action_type=ActionType.GENERATE_CODE,
+            parameters=params,
+            tool_name=tool_name
+        )
+
+    def generate_code(self, specification: str) -> str:
+        """
+        Generate Verilog code from a specification.
+
+        Uses a direct LLM call rather than the ReAct loop to avoid
+        the brittle Verilog-inside-JSON encoding problem that breaks
+        Action: terminate({"result": "...code..."}) parsing.
+
+        Args:
+            specification: Module specification
+
+        Returns:
+            Generated Verilog code
+        """
+        return self.llm_client.generate(
+            prompt=specification,
+            model=self.model,
+            system=self.get_system_prompt()
+        )
+
+
+class ReflexionAgent(BaseReActAgent):
+    """
+    Analyzes failures and proposes targeted repairs.
+
+    Responsibilities:
+    - Analyze failed syntax/simulation results
+    - Identify root causes from error messages
+    - Propose specific code fixes
+    - Learn from previous attempts
+    """
+
+    def __init__(self, llm_client: Any, tool_registry: ToolRegistry, **kwargs):
+        super().__init__(
+            name="Reflexion",
+            role="Verilog Debug and Repair Specialist",
+            llm_client=llm_client,
+            tool_registry=tool_registry,
+            **kwargs
+        )
+        self.failure_history = []
+
+    def get_system_prompt(self) -> str:
+        return REFLEXION_SYSTEM_PROMPT
+
+    def parse_thought(self, llm_output: str) -> Thought:
+        thought_match = re.search(r"Thought:\s*(.+?)(?:\n|$)", llm_output)
+        reasoning = thought_match.group(1) if thought_match else "Analyzing failure"
+        return Thought(reasoning=reasoning, next_step="Reflexion")
+
+    def parse_action(self, llm_output: str) -> Optional[Action]:
+        # Greedy (.+) captures to the LAST ) — Verilog has parens inside JSON
+        action_match = re.search(r"Action:\s*(\w+)\((.+)\)", llm_output, re.DOTALL)
+        if not action_match:
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"fix": llm_output},
+                tool_name=None
+            )
+
+        tool_name = action_match.group(1)
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"fix": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
+        try:
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"content": params_str}
+        except json.JSONDecodeError:
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
+        return Action(
+            action_type=ActionType.REFLECT,
+            parameters=params,
+            tool_name=tool_name
+        )
+
+    def propose_fix(self, original_code: str, error_info: str, plan_invariants: str = "") -> str:
+        """
+        Propose a fix for failed code.
+
+        Args:
+            original_code: Original Verilog code
+            error_info: Error information from syntax checker / simulation
+            plan_invariants: Design constraints (not used in simplified pipeline)
+
+        Returns:
+            Proposed fix description or fixed code
+        """
+        self.failure_history.append({
+            "code": original_code,
+            "error": error_info
+        })
+
+        task = (
+            f"ERROR MESSAGES:\n{error_info}\n\n"
+            f"ORIGINAL CODE:\n{original_code}"
+        )
+
+        # Direct LLM call — avoid ReAct-loop JSON encoding issues
+        return self.llm_client.generate(
+            prompt=task,
+            model=self.model,
+            system=self.get_system_prompt()
+        )
+
+
+class DebugAgent(BaseReActAgent):
+    """
+    Debugs functional mismatches through simulation and AST tracing.
+
+    Responsibilities:
+    - Run simulation with testbench
+    - Trace failing signals to root cause
+    - Identify suspect bug cone
+    - Propose and apply fixes
+    """
+
+    def __init__(self, llm_client: Any, tool_registry: ToolRegistry, **kwargs):
+        super().__init__(
+            name="Debug",
+            role="Verilog Functional Debug Engineer",
+            llm_client=llm_client,
+            tool_registry=tool_registry,
+            **kwargs
+        )
+
+    def get_system_prompt(self) -> str:
+        return DEBUG_SYSTEM_PROMPT
+
+    def parse_thought(self, llm_output: str) -> Thought:
+        thought_match = re.search(r"Thought:\s*(.+?)(?:\n|$)", llm_output)
+        reasoning = thought_match.group(1) if thought_match else "Debugging failure"
+        return Thought(reasoning=reasoning, next_step="Debugging")
+
+    def parse_action(self, llm_output: str) -> Optional[Action]:
+        # Greedy (.+) captures to the LAST ) — Verilog has parens inside JSON
+        action_match = re.search(r"Action:\s*(\w+)\((.+)\)", llm_output, re.DOTALL)
+        if not action_match:
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"debug_result": llm_output},
+                tool_name=None
+            )
+
+        tool_name = action_match.group(1)
+        params_str = action_match.group(2).strip()
+
+        # Only recognize registered tools; treat unknown "actions" as termination
+        if not self.tools.has(tool_name) and tool_name.lower() != "terminate":
+            return Action(
+                action_type=ActionType.TERMINATE,
+                parameters={"debug_result": llm_output},
+                tool_name=None
+            )
+
+        # Try parsing as JSON directly first
+        try:
+            params = json.loads(params_str)
+            if not isinstance(params, dict):
+                params = {"content": params_str}
+        except json.JSONDecodeError:
+            # Fallback: wrap in braces
+            try:
+                params = json.loads("{" + params_str + "}")
+            except json.JSONDecodeError:
+                params = {"content": params_str}
+
+        return Action(
+            action_type=ActionType.DEBUG,
+            parameters=params,
+            tool_name=tool_name
+        )
+
+    def debug_failure(self, dut_code: str, testbench_code: str, failing_signal: str = "unknown", max_iterations: int = 5) -> str:
+        """
+        Debug a functional failure iteratively.
+
+        Args:
+            dut_code: Device under test code
+            testbench_code: Testbench code
+            failing_signal: Known failing signal (if available)
+            max_iterations: Maximum debug iterations
+
+        Returns:
+            Debug result
+        """
+        task = f"""
+        Debug the following functional failure:
+
+        DUT CODE:
+        {dut_code}
+
+        TESTBENCH:
+        {testbench_code}
+
+        FAILING SIGNAL: {failing_signal}
+
+        Run simulation, trace the failure, and propose a fix.
+        """
+
+        self.run(task)
+        return self.get_final_output() or ""

@@ -33,9 +33,9 @@ from typing import Optional
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from verilog_maker.framework import VerilogMaker, GenerationResult
-from verilog_maker.tools.verilog_tools import VerilogSyntaxChecker
-from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
+from verilog_gen.framework import VerilogMaker, GenerationResult
+from verilog_gen.tools.verilog_tools import VerilogSyntaxChecker
+from verilog_gen.tools.verilog_checker_py import VerilogSyntaxCheckerPy
 
 logging.basicConfig(
     level=logging.INFO,
@@ -206,6 +206,8 @@ def generate_and_validate(
     model: str = "gemini-2.5-flash",
     backend: str = "gemini",
     ollama_base_url: str = "http://localhost:11434",
+    ollama_model: str = "qwen3.5:9b",
+    debug_model: str = "gemini-2.5-flash",
     output_dir: str = "output/test_generation",
     max_attempts: int = 5,
     timeout: int = GENERATION_TIMEOUT,
@@ -215,9 +217,11 @@ def generate_and_validate(
 
     Args:
         specification: Natural language description
-        model: LLM model name
-        backend: 'gemini' or 'ollama'
-        ollama_base_url: Ollama server URL (used when backend='ollama')
+        model: Primary LLM model name
+        backend: 'gemini', 'ollama', or 'hybrid'
+        ollama_base_url: Ollama server URL
+        ollama_model: Local model for hybrid generation
+        debug_model: Gemini model for hybrid debug/reflexion
         output_dir: Where to save output
         max_attempts: Max code generation attempts
         timeout: Max seconds before killing the generation
@@ -238,6 +242,8 @@ def generate_and_validate(
             model=model,
             backend=backend,
             ollama_base_url=ollama_base_url,
+            ollama_model=ollama_model,
+            debug_model=debug_model,
             output_dir=output_dir,
             persist_kb=True,
             kb_dir="knowledge_base",
@@ -247,7 +253,12 @@ def generate_and_validate(
         )
 
         # Check LLM connection
-        backend_label = "Gemini API" if backend == "gemini" else f"Ollama ({ollama_base_url})"
+        if backend == "hybrid":
+            backend_label = f"Hybrid (Ollama/{ollama_model} + Gemini/{debug_model})"
+        elif backend == "ollama":
+            backend_label = f"Ollama ({ollama_base_url})"
+        else:
+            backend_label = "Gemini API"
         _status(f"Checking {backend_label} connection...")
         if not vm.check_connection():
             result.error = f"Cannot connect to {backend_label}"
@@ -296,23 +307,31 @@ def generate_and_validate(
 
 
 def run_single_test(spec_text: str, verbose: bool = False, model: str = "gemini-2.5-flash",
-                    backend: str = "gemini", ollama_base_url: str = "http://localhost:11434") -> TestResult:
+                    backend: str = "gemini", ollama_base_url: str = "http://localhost:11434",
+                    ollama_model: str = "qwen3.5:9b", debug_model: str = "gemini-2.5-flash") -> TestResult:
     """Run a single test with the given specification text."""
-    result = generate_and_validate(spec_text, model=model, backend=backend, ollama_base_url=ollama_base_url)
+    result = generate_and_validate(spec_text, model=model, backend=backend,
+                                   ollama_base_url=ollama_base_url,
+                                   ollama_model=ollama_model, debug_model=debug_model)
 
     _print_result(result, verbose)
     return result
 
 
 def run_all_tests(verbose: bool = False, model: str = "gemini-2.5-flash",
-                  backend: str = "gemini", ollama_base_url: str = "http://localhost:11434") -> list[TestResult]:
+                  backend: str = "gemini", ollama_base_url: str = "http://localhost:11434",
+                  ollama_model: str = "qwen3.5:9b", debug_model: str = "gemini-2.5-flash") -> list[TestResult]:
     """Run all predefined test specifications with live progress."""
     results = []
     total_start = time.time()
     total = len(TEST_SPECS)
 
+    if backend == "hybrid":
+        mode_str = f"hybrid (ollama/{ollama_model} + gemini/{debug_model})"
+    else:
+        mode_str = f"backend={backend}, model={model}"
     print(f"\n{'='*70}")
-    print(f"Running {total} tests (backend={backend}, model={model})")
+    print(f"Running {total} tests ({mode_str})")
     print(f"{'='*70}")
 
     for i, spec in enumerate(TEST_SPECS, 1):
@@ -320,7 +339,9 @@ def run_all_tests(verbose: bool = False, model: str = "gemini-2.5-flash",
         print(f"\n[{i}/{total}] {spec['name']}", flush=True)
         print(f"  Spec: {spec['spec'][:100]}...", flush=True)
 
-        result = generate_and_validate(spec["spec"], model=model, backend=backend, ollama_base_url=ollama_base_url)
+        result = generate_and_validate(spec["spec"], model=model, backend=backend,
+                                       ollama_base_url=ollama_base_url,
+                                       ollama_model=ollama_model, debug_model=debug_model)
         results.append(result)
 
         # Print inline result immediately
@@ -442,21 +463,34 @@ def main():
         "-b",
         type=str,
         default=os.getenv("VERILOG_BACKEND", "gemini"),
-        choices=["gemini", "ollama"],
-        help="LLM backend: gemini (online) or ollama (local). Default: gemini",
+        choices=["gemini", "ollama", "hybrid"],
+        help="LLM backend: gemini, ollama, or hybrid (local generate + online debug). Default: gemini",
     )
     parser.add_argument(
         "--model",
         "-m",
         type=str,
         default=None,
-        help="Model name (default: gemini-2.5-flash for gemini, qwen2.5:7b for ollama)",
+        help="Model name (default: gemini-2.5-flash for gemini, qwen3.5:9b for ollama)",
     )
     parser.add_argument(
         "--ollama-url",
         type=str,
         default=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         help="Ollama server URL (default: http://localhost:11434)",
+    )
+    parser.add_argument(
+        "--ollama-model",
+        type=str,
+        default=os.getenv("OLLAMA_MODEL", "qwen3.5:9b"),
+        choices=["qwen3.5:9b", "gemma4:e4b"],
+        help="Ollama model for local/hybrid generation (default: qwen3.5:9b)",
+    )
+    parser.add_argument(
+        "--debug-model",
+        type=str,
+        default=os.getenv("DEBUG_MODEL", "gemini-2.5-flash"),
+        help="Gemini model for hybrid debug/reflexion (default: gemini-2.5-flash)",
     )
     parser.add_argument(
         "--report",
@@ -474,16 +508,25 @@ def main():
     # Resolve default model based on backend
     model = args.model
     if model is None:
-        model = "gemini-2.5-flash" if args.backend == "gemini" else "qwen2.5:7b"
+        if args.backend == "gemini":
+            model = "gemini-2.5-flash"
+        elif args.backend == "ollama":
+            model = args.ollama_model
+        else:  # hybrid
+            model = args.ollama_model  # primary model label
 
     # Run tests
     if args.spec:
         results = [run_single_test(args.spec, verbose=args.verbose,
                                    model=model, backend=args.backend,
-                                   ollama_base_url=args.ollama_url)]
+                                   ollama_base_url=args.ollama_url,
+                                   ollama_model=args.ollama_model,
+                                   debug_model=args.debug_model)]
     else:
         results = run_all_tests(verbose=args.verbose, model=model,
-                                backend=args.backend, ollama_base_url=args.ollama_url)
+                                backend=args.backend, ollama_base_url=args.ollama_url,
+                                ollama_model=args.ollama_model,
+                                debug_model=args.debug_model)
 
     # Save report
     save_report(results, args.report)

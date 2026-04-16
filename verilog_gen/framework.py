@@ -1,0 +1,549 @@
+"""
+VerilogMaker Framework - Main Orchestrator.
+
+Simplified pipeline:
+  1. Generate Verilog code (CoderAgent)
+  2. Verify syntax (iverilog / pure-Python checker)
+  3. If errors, ReflexionAgent proposes a fix
+  4. Repeat up to max_attempts
+"""
+
+import json
+import logging
+import os
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any, Optional
+
+# Suppress noisy library INFO logs
+os.environ["TRANSFORMERS_VERBOSITY"] = "error"
+os.environ["ACCELERATE_LOG_LEVEL"] = "warning"
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
+logging.getLogger("sentence_transformers").setLevel(logging.WARNING)
+logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
+logging.getLogger("accelerate").setLevel(logging.WARNING)
+logging.getLogger("faiss").setLevel(logging.WARNING)
+
+from verilog_gen.agent.react_engine import ToolRegistry, Observation
+from verilog_gen.agent.gemini_client import GeminiClient
+from verilog_gen.agent.ollama_client import OllamaClient
+from verilog_gen.agent.multi_agent import CoderAgent, ReflexionAgent, DebugAgent
+from verilog_gen.vector_db.knowledge_base import VerilogKnowledgeBase
+from verilog_gen.tools.verilog_tools import (
+    VerilogSyntaxChecker, VerilogSimulator, ASTWaveformTracer, VerilogKnowledgeRetriever
+)
+from verilog_gen.tools.quick_fixer import VerilogQuickFixer
+
+logger = logging.getLogger(__name__)
+
+
+class PipelineStage(Enum):
+    """Stages in the Verilog generation pipeline."""
+    INIT = "init"
+    RETRIEVE_KNOWLEDGE = "retrieve_knowledge"
+    GENERATE = "generate"
+    VERIFY = "verify"
+    REFLEXION = "reflexion"
+    DEBUG = "debug"
+    COMPLETE = "complete"
+    FAILED = "failed"
+
+
+@dataclass
+class GenerationResult:
+    """Result from a Verilog generation attempt."""
+    specification: str
+    verilog_code: str = ""
+    testbench_code: str = ""
+    pipeline_stage: PipelineStage = PipelineStage.INIT
+    success: bool = False
+    iterations: int = 0
+    max_iterations: int = 5
+    diagnostics: dict = field(default_factory=dict)
+    error_messages: list[str] = field(default_factory=list)
+    retrieved_knowledge: list[dict] = field(default_factory=list)
+    timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+    output_file: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "specification": self.specification,
+            "success": self.success,
+            "pipeline_stage": self.pipeline_stage.value,
+            "iterations": self.iterations,
+            "retrieved_knowledge_count": len(self.retrieved_knowledge),
+            "error_count": len(self.error_messages),
+            "timestamp": self.timestamp,
+            "output_file": self.output_file
+        }
+
+
+class VerilogMaker:
+    """
+    Main orchestrator for Verilog code generation.
+
+    Simplified pipeline:
+      1. Retrieve relevant knowledge from vector DB
+      2. Generate Verilog code directly (no planning)
+      3. Check syntax with iverilog / pure-Python checker
+      4. If syntax errors, ReflexionAgent proposes a complete fix
+      5. Repeat up to max_attempts
+
+    Usage:
+        vm = VerilogMaker()
+        result = vm.generate("Create a 16-depth FIFO with 8-bit data")
+        print(result.verilog_code)
+    """
+
+    def __init__(
+        self,
+        model: str = "gemini-2.5-flash",
+        backend: str = "gemini",
+        ollama_base_url: str = "http://localhost:11434",
+        ollama_model: str = "qwen2.5:7b",
+        debug_model: str = "gemini-2.5-flash",
+        output_dir: str = "output",
+        persist_kb: bool = True,
+        kb_dir: str = "knowledge_base",
+        max_code_attempts: int = 5,
+        max_debug_iterations: int = 5,
+        temperature: float = 0.7
+    ):
+        """
+        Args:
+            model: Model name for the primary backend.
+            backend: 'gemini', 'ollama', or 'hybrid'.
+                     - gemini: all agents use Gemini API.
+                     - ollama: all agents use local Ollama.
+                     - hybrid: CoderAgent uses local Ollama (ollama_model),
+                               ReflexionAgent and DebugAgent use Gemini (debug_model).
+            ollama_base_url: Ollama server URL.
+            ollama_model: Model for local generation in hybrid mode.
+            debug_model: Gemini model for debug/reflexion in hybrid mode.
+        """
+        # Configuration
+        self.model = model
+        self.backend = backend
+        self.output_dir = Path(output_dir)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.kb_dir = Path(kb_dir) if persist_kb else None
+        self.max_code_attempts = max_code_attempts
+        self.max_debug_iterations = max_debug_iterations
+
+        # Initialize LLM clients
+        if backend == "ollama":
+            self.llm_client = OllamaClient(
+                base_url=ollama_base_url,
+                default_model=model,
+                temperature=temperature
+            )
+            coder_client = self.llm_client
+            coder_model = model
+            debugger_client = self.llm_client
+            debugger_model = model
+
+        elif backend == "hybrid":
+            # Local model for generation, online model for debug/fix
+            self.llm_client = OllamaClient(
+                base_url=ollama_base_url,
+                default_model=ollama_model,
+                temperature=temperature
+            )
+            self._debug_client = GeminiClient(
+                default_model=debug_model,
+                temperature=temperature
+            )
+            coder_client = self.llm_client
+            coder_model = ollama_model
+            debugger_client = self._debug_client
+            debugger_model = debug_model
+            logger.info(
+                f"Hybrid mode: coder={ollama_model} (ollama), "
+                f"debug/reflexion={debug_model} (gemini)"
+            )
+
+        else:  # gemini (default)
+            self.llm_client = GeminiClient(
+                default_model=model,
+                temperature=temperature
+            )
+            coder_client = self.llm_client
+            coder_model = model
+            debugger_client = self.llm_client
+            debugger_model = model
+
+        # Initialize knowledge base
+        kb_persist_dir = str(self.kb_dir) if self.kb_dir else None
+        self.knowledge_base = VerilogKnowledgeBase(persist_dir=kb_persist_dir)
+        self.knowledge_base.load_default_knowledge()
+
+        # Initialize tools
+        self.tool_registry = self._setup_tools()
+
+        # Initialize agents — coder uses local client, reflexion/debug use debugger client
+        self.coder = CoderAgent(
+            llm_client=coder_client,
+            tool_registry=self.tool_registry,
+            model=coder_model,
+            max_steps=3
+        )
+        self.reflexion = ReflexionAgent(
+            llm_client=debugger_client,
+            tool_registry=self.tool_registry,
+            model=debugger_model,
+            max_steps=6
+        )
+        self.debug = DebugAgent(
+            llm_client=debugger_client,
+            tool_registry=self.tool_registry,
+            model=debugger_model,
+            max_steps=8
+        )
+        self.quick_fixer = VerilogQuickFixer()
+
+        logger.info(f"VerilogMaker initialized with backend={backend}, model={model}")
+
+    def _setup_tools(self) -> ToolRegistry:
+        """Initialize and register all tools."""
+        registry = ToolRegistry()
+
+        # Syntax checker (iverilog, falls back to pure-Python)
+        syntax_checker = VerilogSyntaxChecker(tool="iverilog")
+        registry.register("check_syntax", syntax_checker)
+
+        # Lint checker (verilator)
+        lint_checker = VerilogSyntaxChecker(tool="verilator")
+        registry.register("lint", lint_checker)
+
+        # Simulator
+        simulator = VerilogSimulator()
+        registry.register("simulate", simulator)
+
+        # AST waveform tracer
+        tracer = ASTWaveformTracer()
+        registry.register("debug", tracer)
+
+        # Knowledge retriever
+        retriever = VerilogKnowledgeRetriever(self.knowledge_base)
+        registry.register("retrieve_knowledge", retriever)
+
+        logger.info(f"Tools registered: {registry.list_tools()}")
+        return registry
+
+    def generate(self, specification: str) -> GenerationResult:
+        """
+        Generate Verilog code from a specification.
+
+        Pipeline:
+        1. Retrieve relevant knowledge from vector DB
+        2. Generate Verilog code directly
+        3. Verify syntax
+        4. Reflexion: fix syntax errors (up to max_attempts)
+
+        Args:
+            specification: Natural language description of the module
+
+        Returns:
+            GenerationResult with code and metadata
+        """
+        logger.info(f"Starting generation for: {specification[:100]}...")
+
+        result = GenerationResult(specification=specification)
+        start_time = time.time()
+
+        try:
+            # Stage 1: Knowledge Retrieval
+            result = self._retrieve_knowledge(result)
+
+            # Stage 2: Generate + Verify + Reflexion loop
+            result = self._generate_and_verify(result)
+
+            # Stage 3: Debug (if we have a testbench)
+            if result.testbench_code and not result.success:
+                result = self._debug(result)
+
+            # Finalize
+            result.pipeline_stage = PipelineStage.COMPLETE
+            result.success = result.diagnostics.get("syntax_pass", False)
+            result.output_file = self._save_result(result)
+
+            elapsed = time.time() - start_time
+            logger.info(
+                f"Generation complete in {elapsed:.1f}s: "
+                f"success={result.success}, file={result.output_file}"
+            )
+
+        except Exception as e:
+            logger.error(f"Generation failed with exception: {e}", exc_info=True)
+            result.pipeline_stage = PipelineStage.FAILED
+            result.error_messages.append(str(e))
+
+        return result
+
+    def _retrieve_knowledge(self, result: GenerationResult) -> GenerationResult:
+        """Retrieve relevant knowledge from vector DB."""
+        result.pipeline_stage = PipelineStage.RETRIEVE_KNOWLEDGE
+        logger.info("Retrieving knowledge...")
+
+        knowledge = self.knowledge_base.search_by_category(
+            query=result.specification,
+            categories=["code_snippet", "pattern", "signal", "verification"],
+            k_per_category=3
+        )
+
+        result.retrieved_knowledge = knowledge
+        logger.info(f"Retrieved {len(knowledge)} knowledge entries")
+        return result
+
+    def _generate_and_verify(self, result: GenerationResult) -> GenerationResult:
+        """
+        Generate Verilog code and verify syntax.
+        If syntax errors, use ReflexionAgent to fix them.
+        """
+        result.pipeline_stage = PipelineStage.GENERATE
+        logger.info(f"Generating code (max attempts: {self.max_code_attempts})...")
+
+        # Build enriched prompt with retrieved knowledge
+        knowledge_text = "\n\n".join(
+            f"[{k['category']}] {k['text']}"
+            for k in result.retrieved_knowledge[:5]
+        )
+
+        accumulated_errors: list[str] = []
+        # When set, skip the coder and pass this code directly to reflexion
+        reflexion_retry_code: Optional[str] = None
+
+        for attempt in range(self.max_code_attempts):
+            logger.info(f"Code attempt {attempt + 1}/{self.max_code_attempts}")
+            result.iterations = attempt + 1
+
+            if reflexion_retry_code is not None:
+                # Previous reflexion fix still had errors — retry reflexion on it
+                # without going back to the weaker coder model
+                code = reflexion_retry_code
+                reflexion_retry_code = None
+                logger.info(f"Retrying reflexion on partially-fixed code (attempt {attempt + 1})")
+            else:
+                # Build specification with knowledge context and accumulated error feedback
+                context_parts = []
+                if knowledge_text:
+                    context_parts.append(f"RELEVANT KNOWLEDGE / PATTERNS:\n{knowledge_text}")
+                if accumulated_errors:
+                    context_parts.append(
+                        "PREVIOUS ATTEMPTS FAILED — AVOID THESE MISTAKES:\n"
+                        + "\n".join(f"- {e}" for e in accumulated_errors[-3:])
+                    )
+
+                if context_parts:
+                    spec_with_context = (
+                        f"SPECIFICATION:\n{result.specification}\n\n"
+                        + "\n\n".join(context_parts)
+                    )
+                else:
+                    spec_with_context = result.specification
+
+                # Generate code
+                raw_code = self.coder.generate_code(spec_with_context)
+
+                # Extract clean Verilog module from LLM response
+                code = self._extract_verilog_from_response(raw_code)
+                if not code and raw_code:
+                    code = raw_code  # Fallback
+
+                if not code:
+                    result.error_messages.append(f"Attempt {attempt+1}: No code generated")
+                    continue
+
+            result.verilog_code = code
+
+            # Syntax check (iverilog)
+            syntax_obs = self.tool_registry.execute("check_syntax", code=code)
+
+            if syntax_obs.success:
+                # Run verilator lint (non-blocking — records warnings)
+                lint_obs = self.tool_registry.execute("lint", code=code)
+                result.diagnostics["syntax_pass"] = True
+                result.diagnostics["lint_pass"] = lint_obs.success
+                result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
+
+                if lint_obs.success:
+                    logger.info(f"Code generation succeeded on attempt {attempt + 1} (syntax + lint OK)")
+                else:
+                    logger.info(f"Code generation succeeded on attempt {attempt + 1} (syntax OK, lint warnings)")
+
+                return result
+            else:
+                logger.warning(f"Syntax check failed (attempt {attempt+1}): {syntax_obs.content[:200]}")
+                result.diagnostics["syntax_pass"] = False
+                error_summary = syntax_obs.content[:300]
+                result.error_messages.append(f"Attempt {attempt+1}: {error_summary}")
+                accumulated_errors.append(error_summary)
+
+                # If this isn't the last attempt, try to fix
+                if attempt < self.max_code_attempts - 1:
+
+                    # ── Step A: deterministic quick fixer (free, instant) ──
+                    quick_fixed, rules = self.quick_fixer.fix(code, syntax_obs.content)
+                    if rules:
+                        qf_check = self.tool_registry.execute("check_syntax", code=quick_fixed)
+                        if qf_check.success:
+                            lint_obs = self.tool_registry.execute("lint", code=quick_fixed)
+                            result.verilog_code = quick_fixed
+                            result.diagnostics["syntax_pass"] = True
+                            result.diagnostics["lint_pass"] = lint_obs.success
+                            result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
+                            result.diagnostics["quick_fix_applied"] = rules
+                            logger.info(f"QuickFixer resolved attempt {attempt + 1} with rules: {rules}")
+                            return result
+                        else:
+                            # Quick fix helped partially — use as baseline for reflexion
+                            logger.info(f"QuickFixer applied rules {rules} but syntax still failing; handing to reflexion")
+                            code = quick_fixed
+                            result.verilog_code = quick_fixed
+                            error_for_reflexion = qf_check.content
+                    else:
+                        error_for_reflexion = syntax_obs.content
+
+                    # ── Step B: LLM reflexion (only if quick fixer didn't fully solve it) ──
+                    logger.info(f"Reflexion fixing attempt {attempt + 1}...")
+                    fixed_code = self.reflexion.propose_fix(
+                        original_code=code,
+                        error_info=error_for_reflexion
+                    )
+
+                    extracted = self._extract_verilog_from_response(fixed_code)
+                    if extracted:
+                        recheck = self.tool_registry.execute("check_syntax", code=extracted)
+                        if recheck.success:
+                            # Run lint on fixed code
+                            lint_obs = self.tool_registry.execute("lint", code=extracted)
+                            result.verilog_code = extracted
+                            result.diagnostics["syntax_pass"] = True
+                            result.diagnostics["lint_pass"] = lint_obs.success
+                            result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
+                            result.diagnostics["reflexion_fix_applied"] = True
+                            logger.info(f"Reflexion fix succeeded on attempt {attempt + 1} (lint: {'OK' if lint_obs.success else 'warnings'})")
+                            return result
+                        else:
+                            recheck_error = recheck.content[:300]
+                            logger.warning(f"Reflexion fix also failed: {recheck_error}")
+                            result.error_messages.append(f"Reflexion fix: {recheck_error}")
+                            accumulated_errors.append(recheck_error)
+                            # Next iteration: retry reflexion on this partially-fixed code
+                            # rather than discarding it and regenerating from the coder
+                            reflexion_retry_code = extracted
+                            result.verilog_code = extracted
+                    else:
+                        # Reflexion returned only explanation text — retry reflexion
+                        # on the next iteration using the original broken code.
+                        # Do NOT fall back to Ollama (another 4-minute call).
+                        logger.warning(
+                            f"Reflexion returned no extractable Verilog on attempt {attempt + 1}; "
+                            "will retry reflexion on next iteration"
+                        )
+                        reflexion_retry_code = code
+
+        logger.warning("All code attempts failed")
+        return result
+
+    @staticmethod
+    def _extract_verilog_from_response(text: str) -> Optional[str]:
+        """Extract Verilog module(s) from LLM response.
+
+        The LLM may return a mix of explanation text, markdown code fences,
+        JSON wrappers, and code. We extract complete module blocks.
+
+        Returns the complete module found, or None.
+        """
+        # Strip model thinking/reasoning blocks (qwen3.5, deepseek-r1, etc.)
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+        text = re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL)
+
+        # Strip markdown code fences if present
+        text = re.sub(r"```(?:verilog|Verilog|hdl|HDL|systemverilog)?\s*\n", "", text)
+        text = re.sub(r"```\s*", "", text)
+
+        # Strip common JSON wrappers
+        json_match = re.search(
+            r'"\s*(?:code|verilog|module_code|output|fixed_code|verilog_code)"\s*:\s*"((?:[^"\\]|\\.)*)"',
+            text
+        )
+        if json_match:
+            inner = json_match.group(1)
+            inner = inner.replace('\\n', '\n').replace('\\"', '"').replace('\\\\', '\\')
+            mod_match = re.search(r'(module\s+\w+.*?endmodule)', inner, re.DOTALL)
+            if mod_match:
+                return mod_match.group(1).strip()
+
+        # Look for module ... endmodule block
+        match = re.search(r'(module\s+\w+.*?endmodule)', text, re.DOTALL)
+        if match:
+            return match.group(1).strip()
+
+        return None
+
+    def _debug(self, result: GenerationResult) -> GenerationResult:
+        """Debug functional failures."""
+        result.pipeline_stage = PipelineStage.DEBUG
+        logger.info("Debugging functional failures...")
+
+        if not result.verilog_code or not result.testbench_code:
+            return result
+
+        debug_result = self.debug.debug_failure(
+            dut_code=result.verilog_code,
+            testbench_code=result.testbench_code,
+            max_iterations=self.max_debug_iterations
+        )
+
+        result.diagnostics["debug_result"] = debug_result
+        return result
+
+    def _save_result(self, result: GenerationResult) -> str:
+        """Save the generation result to disk."""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        # Save Verilog code
+        v_file = self.output_dir / f"design_{timestamp}.v"
+        if result.verilog_code:
+            with open(v_file, "w") as f:
+                f.write("// VerilogMaker Generated Code\n")
+                f.write(f"// Specification: {result.specification}\n")
+                f.write(f"// Timestamp: {result.timestamp}\n")
+                f.write(f"// Success: {result.success}\n")
+                f.write(f"// Model: {self.model}\n")
+                f.write("//\n\n")
+                f.write(result.verilog_code)
+            logger.info(f"Saved Verilog to {v_file}")
+
+        # Save metadata
+        meta_file = self.output_dir / f"metadata_{timestamp}.json"
+        with open(meta_file, "w") as f:
+            json.dump(result.to_dict(), f, indent=2)
+
+        return str(v_file)
+
+    def check_connection(self) -> bool:
+        """Verify the configured LLM backend(s) are accessible."""
+        try:
+            primary_ok = self.llm_client.check_connection()
+            if self.backend == "hybrid":
+                debug_ok = self._debug_client.check_connection()
+                if not debug_ok:
+                    logger.error("Hybrid mode: cannot connect to Gemini debug client")
+                return primary_ok and debug_ok
+            return primary_ok
+        except Exception:
+            logger.error(f"Cannot connect to {self.backend} backend")
+            return False
+
+    def check_ollama_connection(self) -> bool:
+        """Alias for check_connection() for backwards compatibility."""
+        return self.check_connection()

@@ -17,7 +17,7 @@ def test_imports():
     print("TEST 1: Imports")
     print("=" * 60)
 
-    from verilog_maker import (
+    from verilog_gen import (
         VerilogMaker, GenerationResult, PipelineStage,
         BaseReActAgent, Thought, Action, Observation,
         ActionType, ToolRegistry, VerilogKnowledgeBase
@@ -32,7 +32,7 @@ def test_knowledge_base():
     print("TEST 2: Knowledge Base")
     print("=" * 60)
 
-    from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
+    from verilog_gen.vector_db.knowledge_base import VerilogKnowledgeBase
 
     kb = VerilogKnowledgeBase()
     kb.load_default_knowledge()
@@ -63,13 +63,13 @@ def test_tools():
     print("TEST 3: Tools")
     print("=" * 60)
 
-    from verilog_maker.tools.verilog_tools import (
+    from verilog_gen.tools.verilog_tools import (
         VerilogSyntaxChecker, VerilogSimulator,
         ASTWaveformTracer, VerilogKnowledgeRetriever
     )
-    from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
-    from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
-    from verilog_maker.agent.react_engine import ToolRegistry, Observation
+    from verilog_gen.tools.verilog_checker_py import VerilogSyntaxCheckerPy
+    from verilog_gen.vector_db.knowledge_base import VerilogKnowledgeBase
+    from verilog_gen.agent.react_engine import ToolRegistry, Observation
 
     # ── Pure-Python syntax checker (always available) ──
     py_checker = VerilogSyntaxCheckerPy()
@@ -147,10 +147,10 @@ def test_agents():
     print("TEST 4: Agent Classes")
     print("=" * 60)
 
-    from verilog_maker.agent.react_engine import (
+    from verilog_gen.agent.react_engine import (
         Thought, Action, Observation, ActionType, ToolRegistry
     )
-    from verilog_maker.agent.multi_agent import (
+    from verilog_gen.agent.multi_agent import (
         CoderAgent, ReflexionAgent, DebugAgent
     )
 
@@ -174,7 +174,7 @@ def test_framework_initialization():
     print("TEST 5: Framework Initialization")
     print("=" * 60)
 
-    from verilog_maker.framework import VerilogMaker
+    from verilog_gen.framework import VerilogMaker
 
     print("  Initializing VerilogMaker (this loads the knowledge base)...")
     try:
@@ -204,7 +204,7 @@ def test_verilog_checker_py():
     print("TEST 6: Pure-Python Verilog Syntax Checker")
     print("=" * 60)
 
-    from verilog_maker.tools.verilog_checker_py import VerilogSyntaxCheckerPy
+    from verilog_gen.tools.verilog_checker_py import VerilogSyntaxCheckerPy
 
     checker = VerilogSyntaxCheckerPy()
 

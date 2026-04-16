@@ -1,3 +1,0 @@
-[console_scripts]
-verilog-make = verilog_maker.cli:cli
-verilog-maker = verilog_maker.cli:cli

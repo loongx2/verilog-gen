@@ -1,0 +1,10 @@
+{
+  "specification": "Create an AXI-lite slave",
+  "success": true,
+  "pipeline_stage": "complete",
+  "iterations": 3,
+  "retrieved_knowledge_count": 3,
+  "error_count": 3,
+  "timestamp": "2026-04-16T19:13:13.262926",
+  "output_file": ""
+}
