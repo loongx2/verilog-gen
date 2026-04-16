@@ -204,6 +204,8 @@ def _generate_with_timeout(vm: VerilogMaker, specification: str, timeout: int) -
 def generate_and_validate(
     specification: str,
     model: str = "gemini-2.5-flash",
+    backend: str = "gemini",
+    ollama_base_url: str = "http://localhost:11434",
     output_dir: str = "output/test_generation",
     max_attempts: int = 5,
     timeout: int = GENERATION_TIMEOUT,
@@ -213,7 +215,9 @@ def generate_and_validate(
 
     Args:
         specification: Natural language description
-        model: Ollama model to use
+        model: LLM model name
+        backend: 'gemini' or 'ollama'
+        ollama_base_url: Ollama server URL (used when backend='ollama')
         output_dir: Where to save output
         max_attempts: Max code generation attempts
         timeout: Max seconds before killing the generation
@@ -232,6 +236,8 @@ def generate_and_validate(
         _status("Loading knowledge base and tools...")
         vm = VerilogMaker(
             model=model,
+            backend=backend,
+            ollama_base_url=ollama_base_url,
             output_dir=output_dir,
             persist_kb=True,
             kb_dir="knowledge_base",
@@ -240,10 +246,11 @@ def generate_and_validate(
             temperature=0.7,
         )
 
-        # Check Gemini connection
-        _status("Checking Gemini connection...")
-        if not vm.check_ollama_connection():
-            result.error = "Cannot connect to Gemini API"
+        # Check LLM connection
+        backend_label = "Gemini API" if backend == "gemini" else f"Ollama ({ollama_base_url})"
+        _status(f"Checking {backend_label} connection...")
+        if not vm.check_connection():
+            result.error = f"Cannot connect to {backend_label}"
             result.elapsed = time.time() - start_time
             return result
 
@@ -288,22 +295,24 @@ def generate_and_validate(
     return result
 
 
-def run_single_test(spec_text: str, verbose: bool = False) -> TestResult:
+def run_single_test(spec_text: str, verbose: bool = False, model: str = "gemini-2.5-flash",
+                    backend: str = "gemini", ollama_base_url: str = "http://localhost:11434") -> TestResult:
     """Run a single test with the given specification text."""
-    result = generate_and_validate(spec_text)
+    result = generate_and_validate(spec_text, model=model, backend=backend, ollama_base_url=ollama_base_url)
 
     _print_result(result, verbose)
     return result
 
 
-def run_all_tests(verbose: bool = False) -> list[TestResult]:
+def run_all_tests(verbose: bool = False, model: str = "gemini-2.5-flash",
+                  backend: str = "gemini", ollama_base_url: str = "http://localhost:11434") -> list[TestResult]:
     """Run all predefined test specifications with live progress."""
     results = []
     total_start = time.time()
     total = len(TEST_SPECS)
 
     print(f"\n{'='*70}")
-    print(f"Running {total} tests")
+    print(f"Running {total} tests (backend={backend}, model={model})")
     print(f"{'='*70}")
 
     for i, spec in enumerate(TEST_SPECS, 1):
@@ -311,7 +320,7 @@ def run_all_tests(verbose: bool = False) -> list[TestResult]:
         print(f"\n[{i}/{total}] {spec['name']}", flush=True)
         print(f"  Spec: {spec['spec'][:100]}...", flush=True)
 
-        result = generate_and_validate(spec["spec"])
+        result = generate_and_validate(spec["spec"], model=model, backend=backend, ollama_base_url=ollama_base_url)
         results.append(result)
 
         # Print inline result immediately
@@ -429,11 +438,25 @@ def main():
         help="Show generated Verilog code",
     )
     parser.add_argument(
+        "--backend",
+        "-b",
+        type=str,
+        default=os.getenv("VERILOG_BACKEND", "gemini"),
+        choices=["gemini", "ollama"],
+        help="LLM backend: gemini (online) or ollama (local). Default: gemini",
+    )
+    parser.add_argument(
         "--model",
         "-m",
         type=str,
-        default="gemini-2.5-flash",
-        help="Gemini model to use (default: gemini-2.5-flash)",
+        default=None,
+        help="Model name (default: gemini-2.5-flash for gemini, qwen2.5:7b for ollama)",
+    )
+    parser.add_argument(
+        "--ollama-url",
+        type=str,
+        default=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+        help="Ollama server URL (default: http://localhost:11434)",
     )
     parser.add_argument(
         "--report",
@@ -448,11 +471,19 @@ def main():
         print("\nError: Specify --spec or --all")
         sys.exit(1)
 
+    # Resolve default model based on backend
+    model = args.model
+    if model is None:
+        model = "gemini-2.5-flash" if args.backend == "gemini" else "qwen2.5:7b"
+
     # Run tests
     if args.spec:
-        results = [run_single_test(args.spec, verbose=args.verbose)]
+        results = [run_single_test(args.spec, verbose=args.verbose,
+                                   model=model, backend=args.backend,
+                                   ollama_base_url=args.ollama_url)]
     else:
-        results = run_all_tests(verbose=args.verbose)
+        results = run_all_tests(verbose=args.verbose, model=model,
+                                backend=args.backend, ollama_base_url=args.ollama_url)
 
     # Save report
     save_report(results, args.report)

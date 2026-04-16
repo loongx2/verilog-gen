@@ -10,8 +10,12 @@ from dataclasses import dataclass
 class Config:
     """Configuration for the VerilogMaker framework."""
 
+    # LLM Backend: 'gemini' (online) or 'ollama' (local)
+    backend: str = os.getenv("VERILOG_BACKEND", "gemini")
+
     # LLM Configuration
     model: str = os.getenv("VERILOG_MODEL", "gemini-2.5-flash")
+    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     temperature: float = 0.7
     max_tokens: int = 4096
 
@@ -40,7 +44,9 @@ class Config:
     def from_env(cls) -> "Config":
         """Load configuration from environment variables."""
         return cls(
+            backend=os.getenv("VERILOG_BACKEND", cls.backend),
             model=os.getenv("VERILOG_MODEL", cls.model),
+            ollama_base_url=os.getenv("OLLAMA_BASE_URL", cls.ollama_base_url),
             temperature=float(os.getenv("VERILOG_TEMPERATURE", cls.temperature)),
             max_tokens=int(os.getenv("VERILOG_MAX_TOKENS", cls.max_tokens)),
             max_code_attempts=int(os.getenv("VM_MAX_CODE_ATTEMPTS", cls.max_code_attempts)),
@@ -52,7 +58,9 @@ class Config:
     def to_dict(self) -> dict:
         """Convert configuration to dictionary."""
         return {
+            "backend": self.backend,
             "model": self.model,
+            "ollama_base_url": self.ollama_base_url,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "max_code_attempts": self.max_code_attempts,

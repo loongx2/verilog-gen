@@ -180,3 +180,30 @@ RELEVANT KNOWLEDGE / PATTERNS:
 2026-04-15 21:57:17,000 - verilog_maker.framework - INFO - Code generation succeeded on attempt 1 (syntax + lint OK)
 2026-04-15 21:57:17,000 - verilog_maker.framework - INFO - Saved Verilog to output/design_20260415_215717.v
 2026-04-15 21:57:17,000 - verilog_maker.framework - INFO - Generation complete in 54.5s: success=True, file=output/design_20260415_215717.v
+2026-04-16 17:53:06,179 - verilog_maker.vector_db.knowledge_base - INFO - Knowledge base loaded from knowledge_base (20 documents)
+2026-04-16 17:53:06,244 - verilog_maker.framework - INFO - Tools registered: ['check_syntax', 'lint', 'simulate', 'debug', 'retrieve_knowledge']
+2026-04-16 17:53:06,245 - verilog_maker.framework - INFO - VerilogMaker initialized with backend=ollama, model=qwen3.5:9b
+2026-04-16 17:53:06,247 - verilog_maker.framework - INFO - Starting generation for: Create a UART transmitter and receiver module (combined UART controller) with the following interfac...
+2026-04-16 17:53:06,247 - verilog_maker.framework - INFO - Retrieving knowledge...
+2026-04-16 17:53:06,612 - verilog_maker.framework - INFO - Retrieved 3 knowledge entries
+2026-04-16 17:53:06,612 - verilog_maker.framework - INFO - Generating code (max attempts: 5)...
+2026-04-16 17:53:06,613 - verilog_maker.framework - INFO - Code attempt 1/5
+2026-04-16 17:58:37,946 - verilog_maker.framework - WARNING - Syntax check failed (attempt 1): Syntax errors:
+/tmp/tmp_2z8lvjw.v:47: error: Could not find variable ``next_state'' in ``uart_controller''
+/tmp/tmp_2z8lvjw.v:48: error: Could not find variable ``next_state'' in ``uart_controller''
+/
+2026-04-16 17:58:37,946 - verilog_maker.framework - INFO - Reflexion fixing attempt 1...
+2026-04-16 18:00:11,628 - verilog_maker.framework - WARNING - Reflexion fix also failed: Syntax errors:
+/tmp/tmplli7f4t4.v:49: error: next_state is not a valid l-value in uart_controller.
+/tmp/tmplli7f4t4.v:42:      : next_state is declare
+2026-04-16 18:00:11,628 - verilog_maker.framework - INFO - Code attempt 2/5
+2026-04-16 18:04:06,379 - verilog_maker.framework - INFO - Code attempt 3/5
+2026-04-16 18:08:01,300 - verilog_maker.framework - INFO - Code attempt 4/5
+2026-04-16 18:11:56,275 - verilog_maker.framework - INFO - Code attempt 5/5
+2026-04-16 18:14:24,750 - verilog_maker.framework - WARNING - Syntax check failed (attempt 5): Syntax errors:
+/tmp/tmpq8u8v2e8.v:115: error: uart_tx is not a valid l-value in uart_controller.
+/tmp/tmpq8u8v2e8.v:7:      : uart_tx is declared here as wire.
+/tmp/tmpq8u8v2e8.v:119: error: uart_tx i
+2026-04-16 18:14:24,750 - verilog_maker.framework - WARNING - All code attempts failed
+2026-04-16 18:14:24,750 - verilog_maker.framework - INFO - Saved Verilog to output/design_20260416_181424.v
+2026-04-16 18:14:24,750 - verilog_maker.framework - INFO - Generation complete in 1278.5s: success=False, file=output/design_20260416_181424.v

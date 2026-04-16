@@ -33,6 +33,7 @@ logging.getLogger("faiss").setLevel(logging.WARNING)
 
 from verilog_maker.agent.react_engine import ToolRegistry, Observation
 from verilog_maker.agent.gemini_client import GeminiClient
+from verilog_maker.agent.ollama_client import OllamaClient
 from verilog_maker.agent.multi_agent import CoderAgent, ReflexionAgent, DebugAgent
 from verilog_maker.vector_db.knowledge_base import VerilogKnowledgeBase
 from verilog_maker.tools.verilog_tools import (
@@ -103,6 +104,8 @@ class VerilogMaker:
     def __init__(
         self,
         model: str = "gemini-2.5-flash",
+        backend: str = "gemini",
+        ollama_base_url: str = "http://localhost:11434",
         output_dir: str = "output",
         persist_kb: bool = True,
         kb_dir: str = "knowledge_base",
@@ -112,17 +115,25 @@ class VerilogMaker:
     ):
         # Configuration
         self.model = model
+        self.backend = backend
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.kb_dir = Path(kb_dir) if persist_kb else None
         self.max_code_attempts = max_code_attempts
         self.max_debug_iterations = max_debug_iterations
 
-        # Initialize LLM client
-        self.llm_client = GeminiClient(
-            default_model=model,
-            temperature=temperature
-        )
+        # Initialize LLM client based on backend
+        if backend == "ollama":
+            self.llm_client = OllamaClient(
+                base_url=ollama_base_url,
+                default_model=model,
+                temperature=temperature
+            )
+        else:  # gemini (default)
+            self.llm_client = GeminiClient(
+                default_model=model,
+                temperature=temperature
+            )
 
         # Initialize knowledge base
         kb_persist_dir = str(self.kb_dir) if self.kb_dir else None
@@ -152,7 +163,7 @@ class VerilogMaker:
             max_steps=8
         )
 
-        logger.info(f"VerilogMaker initialized with model={model}")
+        logger.info(f"VerilogMaker initialized with backend={backend}, model={model}")
 
     def _setup_tools(self) -> ToolRegistry:
         """Initialize and register all tools."""
@@ -410,10 +421,14 @@ class VerilogMaker:
 
         return str(v_file)
 
-    def check_ollama_connection(self) -> bool:
-        """Verify Gemini API is accessible."""
+    def check_connection(self) -> bool:
+        """Verify the configured LLM backend is accessible."""
         try:
             return self.llm_client.check_connection()
         except Exception:
-            logger.error("Cannot connect to Gemini API")
+            logger.error(f"Cannot connect to {self.backend} backend")
             return False
+
+    def check_ollama_connection(self) -> bool:
+        """Alias for check_connection() for backwards compatibility."""
+        return self.check_connection()
