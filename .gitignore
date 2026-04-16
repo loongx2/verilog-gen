@@ -1,3 +1,10 @@
+!README.md
+!requirements.txt
 *.md
 venv/
 .qwen/
+__pycache__/
+.qwen/
+*.txt
+output/
+
