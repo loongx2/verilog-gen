@@ -326,10 +326,60 @@ class VerilogMaker:
 
             if reflexion_retry_code is not None:
                 # Previous reflexion fix still had errors — retry reflexion on it
-                # without going back to the weaker coder model
+                # without going back to the weaker coder model.
+                # Skip the redundant syntax check — we already know it fails.
                 code = reflexion_retry_code
                 reflexion_retry_code = None
                 logger.info(f"Retrying reflexion on partially-fixed code (attempt {attempt + 1})")
+
+                # Try quick fixer first on the known-broken code
+                error_for_reflexion = accumulated_errors[-1] if accumulated_errors else ""
+                quick_fixed, rules = self.quick_fixer.fix(code, error_for_reflexion)
+                if rules:
+                    qf_check = self.tool_registry.execute("check_syntax", code=quick_fixed)
+                    if qf_check.success:
+                        lint_obs = self.tool_registry.execute("lint", code=quick_fixed)
+                        result.verilog_code = quick_fixed
+                        result.diagnostics["syntax_pass"] = True
+                        result.diagnostics["lint_pass"] = lint_obs.success
+                        result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
+                        result.diagnostics["quick_fix_applied"] = rules
+                        logger.info(f"QuickFixer resolved reflexion-retry attempt {attempt + 1} with rules: {rules}")
+                        return result
+                    else:
+                        code = quick_fixed
+                        error_for_reflexion = qf_check.content
+
+                # Go straight to reflexion — do NOT re-run syntax check
+                if attempt < self.max_code_attempts - 1:
+                    logger.info(f"Reflexion fixing attempt {attempt + 1} (retry)...")
+                    fixed_code = self.reflexion.propose_fix(
+                        original_code=code,
+                        error_info=error_for_reflexion
+                    )
+                    extracted = self._extract_verilog_from_response(fixed_code)
+                    if extracted:
+                        recheck = self.tool_registry.execute("check_syntax", code=extracted)
+                        if recheck.success:
+                            lint_obs = self.tool_registry.execute("lint", code=extracted)
+                            result.verilog_code = extracted
+                            result.diagnostics["syntax_pass"] = True
+                            result.diagnostics["lint_pass"] = lint_obs.success
+                            result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
+                            result.diagnostics["reflexion_fix_applied"] = True
+                            logger.info(f"Reflexion fix succeeded on retry attempt {attempt + 1}")
+                            return result
+                        else:
+                            recheck_error = recheck.content[:300]
+                            logger.warning(f"Reflexion retry fix also failed: {recheck_error}")
+                            result.error_messages.append(f"Reflexion retry: {recheck_error}")
+                            accumulated_errors.append(recheck_error)
+                            reflexion_retry_code = extracted
+                            result.verilog_code = extracted
+                    else:
+                        logger.warning(f"Reflexion returned no extractable Verilog on retry attempt {attempt + 1}")
+                        reflexion_retry_code = code
+                continue
             else:
                 # Build specification with knowledge context and accumulated error feedback
                 context_parts = []
@@ -467,7 +517,7 @@ class VerilogMaker:
         text = re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL)
 
         # Strip markdown code fences if present
-        text = re.sub(r"```(?:verilog|Verilog|hdl|HDL|systemverilog)?\s*\n", "", text)
+        text = re.sub(r"```(?:verilog|Verilog|hdl|HDL|systemverilog|SystemVerilog)?\s*\n", "", text)
         text = re.sub(r"```\s*", "", text)
 
         # Strip common JSON wrappers
@@ -482,10 +532,21 @@ class VerilogMaker:
             if mod_match:
                 return mod_match.group(1).strip()
 
-        # Look for module ... endmodule block
+        # Look for module ... endmodule block (non-greedy first endmodule)
         match = re.search(r'(module\s+\w+.*?endmodule)', text, re.DOTALL)
         if match:
             return match.group(1).strip()
+
+        # Fallback: if a module keyword exists but no endmodule, the output
+        # was truncated. Return everything from 'module' onward and append
+        # 'endmodule' so the syntax checker can report the real errors rather
+        # than extraction returning None.
+        trunc_match = re.search(r'(module\s+\w+.*)', text, re.DOTALL)
+        if trunc_match:
+            truncated = trunc_match.group(1).strip()
+            if len(truncated) > 50:  # avoid matching stray 'module' in prose
+                logger.warning("Module block appears truncated — appending endmodule")
+                return truncated + "\nendmodule"
 
         return None
 

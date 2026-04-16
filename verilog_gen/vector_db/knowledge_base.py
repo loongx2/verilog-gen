@@ -71,10 +71,10 @@ class VerilogKnowledgeBase:
 
         # Try offline-first to speed up startup after first download
         try:
-            self._encoder = SentenceTransformer(embedding_model, local_files_only=True)
+            self._encoder = SentenceTransformer(embedding_model, local_files_only=True, device="cpu")
         except (OSError, ValueError):
             # Fallback to online mode if model not cached yet
-            self._encoder = SentenceTransformer(embedding_model)
+            self._encoder = SentenceTransformer(embedding_model, device="cpu")
 
         # Initialize FAISS index (L2 distance)
         self._index = faiss.IndexFlatL2(dimension)

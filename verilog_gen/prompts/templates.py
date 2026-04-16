@@ -132,6 +132,26 @@ PATTERN 12 — duplicate module or endmodule mismatch
   Error contains: "endmodule" with no matching "module"
   Fix: Ensure exactly one module ... endmodule pair.
 
+PATTERN 13 — SystemVerilog 'logic' keyword
+  Error contains: "Net data type requires SystemVerilog"
+  Root cause: Using 'logic' instead of 'reg'/'wire' in Verilog-2001.
+  Fix: Replace  output logic  →  output reg
+       Replace  input logic   →  input
+       Replace standalone  logic [N:0] sig;  →  reg [N:0] sig;
+
+PATTERN 14 — non-constant part-select
+  Error contains: "is not allowed in a constant expression" AND "Part select"
+  Root cause: Variable used in part-select bounds, e.g. data[count-1:0]
+  Fix: Rewrite using Verilog-2001 indexed part-select:
+       data[count-1:0]  →  data[0 +: count]
+       data[high:low]   →  data[low +: (high - low + 1)]  (if high or low is variable)
+
+PATTERN 15 — output wire driven in always block
+  Error contains: "is not a valid l-value" AND the signal is an output port
+  Root cause: Output declared as wire (or implicit wire) but assigned in always block.
+  Fix: Change  output [N:0] sig;  →  output reg [N:0] sig;
+       or      output wire [N:0] sig;  →  output reg [N:0] sig;
+
 ══════════════════════════════════════════════════════════════
 GENERAL REPAIR RULES (apply always)
 ══════════════════════════════════════════════════════════════

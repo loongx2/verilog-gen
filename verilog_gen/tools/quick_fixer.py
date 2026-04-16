@@ -10,6 +10,9 @@ Patterns handled:
   2  markdown fence leak    → strip ``` markers
   3  for-loop C syntax      → fix i++, i--, 'int' type specifier
   4  input port declared reg → remove 'reg' keyword from port decl
+  5  logic keyword (SV)      → replace with reg/wire for Verilog-2001
+  6  output wire l-value     → add shadow reg for output wires driven in always
+  7  non-constant part-select → rewrite to indexed part-select +: syntax
 """
 
 import logging
@@ -56,6 +59,18 @@ class VerilogQuickFixer:
             applied.append(r)
 
         fixed, r = self._rule_input_reg(fixed, error_msg)
+        if r:
+            applied.append(r)
+
+        fixed, r = self._rule_logic_to_reg(fixed, error_msg)
+        if r:
+            applied.append(r)
+
+        fixed, r = self._rule_output_wire_lvalue(fixed, error_msg)
+        if r:
+            applied.append(r)
+
+        fixed, r = self._rule_nonconstant_partselect(fixed, error_msg)
         if r:
             applied.append(r)
 
@@ -199,4 +214,105 @@ class VerilogQuickFixer:
         )
         if patched != code:
             return patched, "remove_port_reg"
+        return code, None
+
+    def _rule_logic_to_reg(self, code: str, error_msg: str) -> tuple[str, Optional[str]]:
+        """
+        Pattern: 'Net data type requires SystemVerilog'
+        Models emit `logic` instead of `reg`/`wire`.
+        Replace `logic` with `reg` in signal declarations.
+        """
+        if "Net data type requires SystemVerilog" not in error_msg and "logic" not in error_msg:
+            return code, None
+        if "logic" not in code:
+            return code, None
+
+        # Replace 'output logic' → 'output reg', 'input logic' → 'input'
+        # and standalone 'logic' declarations → 'reg'
+        patched = re.sub(r'\boutput\s+logic\b', 'output reg', code)
+        patched = re.sub(r'\binput\s+logic\b', 'input', patched)
+        patched = re.sub(r'\binout\s+logic\b', 'inout', patched)
+        # Standalone declarations: logic [7:0] foo; → reg [7:0] foo;
+        patched = re.sub(r'^(\s*)logic\b', r'\1reg', patched, flags=re.MULTILINE)
+
+        if patched != code:
+            return patched, "logic_to_reg"
+        return code, None
+
+    def _rule_output_wire_lvalue(self, code: str, error_msg: str) -> tuple[str, Optional[str]]:
+        """
+        Pattern 1 variant: signal is not a valid l-value AND it's an output wire.
+        The wire_to_reg rule skips port lines. This rule handles output ports
+        that are driven in always blocks by changing `output wire` → `output reg`
+        or `output [N:0]` → `output reg [N:0]`.
+        """
+        if "is not a valid l-value" not in error_msg:
+            return code, None
+
+        signals = re.findall(r'\b(\w+)\s+is not a valid l-value', error_msg)
+        if not signals:
+            return code, None
+
+        lines = code.split('\n')
+        changed = False
+
+        for sig in set(signals):
+            for i, line in enumerate(lines):
+                stripped = line.strip()
+                # Match output port declarations containing this signal
+                # Patterns: output wire sig, output [N:0] sig, output wire [N:0] sig
+                if re.search(rf'\boutput\b', stripped) and re.search(rf'\b{re.escape(sig)}\b', stripped):
+                    # output wire [N:0] sig → output reg [N:0] sig
+                    if 'wire' in stripped:
+                        lines[i] = line.replace('wire', 'reg', 1)
+                        changed = True
+                    # output [N:0] sig (implicit wire) → output reg [N:0] sig
+                    elif 'reg' not in stripped:
+                        lines[i] = re.sub(
+                            r'\boutput\b',
+                            'output reg',
+                            line,
+                            count=1
+                        )
+                        changed = True
+
+        if changed:
+            return '\n'.join(lines), "output_wire_to_reg"
+        return code, None
+
+    def _rule_nonconstant_partselect(self, code: str, error_msg: str) -> tuple[str, Optional[str]]:
+        """
+        Pattern: 'is not allowed in a constant expression' + 'Part select'
+        Rewrites  signal[expr-1:0]  →  signal[0 +: expr]
+        and       signal[high:low]  →  signal[low +: (high-low+1)]
+        where high or low contains a non-constant variable.
+        """
+        if "constant expression" not in error_msg and "Part select" not in error_msg:
+            return code, None
+
+        # Extract the offending variable names from the error
+        offending_vars = re.findall(
+            r"A reference to a wire or reg \(`(\w+)'\)", error_msg
+        )
+        if not offending_vars:
+            return code, None
+
+        patched = code
+        for var in set(offending_vars):
+            # Pattern: sig[expr_with_var - 1 : 0] → sig[0 +: expr_with_var]
+            # This is the most common form
+            patched = re.sub(
+                rf'(\w+)\s*\[\s*([^\[\]]*\b{re.escape(var)}\b[^\[\]]*)\s*-\s*1\s*:\s*0\s*\]',
+                lambda m: f"{m.group(1)}[0 +: {m.group(2).strip()}]",
+                patched
+            )
+            # Pattern: sig[expr_with_var : 0] → sig[0 +: expr_with_var + 1]
+            patched = re.sub(
+                rf'(\w+)\s*\[\s*([^\[\]]*\b{re.escape(var)}\b[^\[\]]*?)\s*:\s*0\s*\]',
+                lambda m: f"{m.group(1)}[0 +: ({m.group(2).strip()}) + 1]",
+                patched
+            )
+
+        if patched != code:
+            return patched, "nonconstant_partselect"
         return code, None
