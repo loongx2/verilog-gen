@@ -168,15 +168,22 @@ class VerilogSyntaxChecker:
 
 class VerilogSimulator:
     """
-    Simulates Verilog code with testbenches using iverilog.
-    
-    Generates VCD waveforms and extracts signal values.
+    Simulates Verilog code with testbenches using iverilog/vvp.
+
+    Structured error reporting separates compile-phase errors from
+    runtime assertion failures, with a hard timeout on the simulation
+    process to handle testbenches that forget ``$finish``.
     """
-    
+
+    #: Timeout (seconds) for the compile step (iverilog)
+    COMPILE_TIMEOUT = 30
+    #: Timeout (seconds) for the simulation step (vvp). Catches missing $finish.
+    SIM_TIMEOUT = 60
+
     def __init__(self, work_dir: Optional[str] = None):
         self.work_dir = work_dir or tempfile.mkdtemp(prefix="verilog_sim_")
         self.available = self._check_iverilog()
-    
+
     @staticmethod
     def _check_iverilog() -> bool:
         try:
@@ -188,7 +195,7 @@ class VerilogSimulator:
             return True
         except (FileNotFoundError, subprocess.TimeoutExpired):
             return False
-    
+
     def execute(
         self,
         dut_code: str,
@@ -198,122 +205,195 @@ class VerilogSimulator:
     ) -> Observation:
         """
         Simulate Verilog DUT with testbench.
-        
-        Args:
-            dut_code: Device under test Verilog code
-            testbench_code: Testbench code
-            simulation_cycles: Number of cycles to simulate
-            
-        Returns:
-            Observation with simulation results or errors
+
+        Returns an ``Observation`` whose ``metadata`` contains:
+
+        ``compile_success`` (bool)
+            Whether ``iverilog`` compiled the sources without errors.
+        ``sim_success`` (bool)
+            Whether ``vvp`` exited cleanly (return-code 0) within the timeout.
+        ``assertion_failures`` (list[str])
+            Lines from simulation stdout that start with ``FAIL:``.
+        ``vcd_file`` (str | None)
+            Absolute path to the generated VCD, or ``None`` if absent.
+        ``sim_output`` (str)
+            Full stdout captured from the simulation run.
+        ``compile_errors`` (str)
+            Stderr from the compile step when ``compile_success`` is False.
         """
         if not self.available:
             return Observation(
                 success=False,
-                content="iverilog not available for simulation"
+                content="iverilog not available for simulation",
+                metadata={
+                    "compile_success": False,
+                    "sim_success": False,
+                    "assertion_failures": [],
+                    "vcd_file": None,
+                    "sim_output": "",
+                    "compile_errors": "iverilog not installed",
+                },
             )
-        
+
         try:
             os.makedirs(self.work_dir, exist_ok=True)
-            
-            # Write source files
+
             dut_file = os.path.join(self.work_dir, "dut.v")
             tb_file = os.path.join(self.work_dir, "tb.v")
             vcd_file = os.path.join(self.work_dir, "output.vcd")
             executable = os.path.join(self.work_dir, "sim_out")
-            
-            with open(dut_file, 'w') as f:
+
+            with open(dut_file, "w") as f:
                 f.write(dut_code)
-            with open(tb_file, 'w') as f:
+            with open(tb_file, "w") as f:
                 f.write(testbench_code)
-            
-            # Compile
+
+            # ── Phase 1: Compile ──────────────────────────────────────────
             compile_result = subprocess.run(
                 ["iverilog", "-o", executable, tb_file, dut_file],
                 capture_output=True,
                 text=True,
-                timeout=30
+                timeout=self.COMPILE_TIMEOUT,
             )
-            
-            if compile_result.returncode != 0:
+
+            compile_success = compile_result.returncode == 0
+            if not compile_success:
                 return Observation(
                     success=False,
                     content=f"Compilation failed:\n{compile_result.stderr}",
-                    metadata={"stage": "compilation"}
-                )
-            
-            # Run simulation
-            sim_result = subprocess.run(
-                [executable],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                cwd=self.work_dir
-            )
-            
-            # Parse VCD if it exists
-            waveform_data = ""
-            if os.path.exists(vcd_file):
-                waveform_data = self._parse_vcd(vcd_file)
-            
-            if sim_result.returncode == 0:
-                return Observation(
-                    success=True,
-                    content=f"Simulation passed\nOutput: {sim_result.stdout}\n"
-                            f"Waveform data: {waveform_data[:500]}",
                     metadata={
-                        "stage": "simulation",
-                        "cycles": simulation_cycles,
-                        "vcd_file": vcd_file
-                    }
+                        "compile_success": False,
+                        "sim_success": False,
+                        "assertion_failures": [],
+                        "vcd_file": None,
+                        "sim_output": "",
+                        "compile_errors": compile_result.stderr,
+                    },
+                )
+
+            # ── Phase 2: Simulate ─────────────────────────────────────────
+            timed_out = False
+            try:
+                sim_result = subprocess.run(
+                    [executable],
+                    capture_output=True,
+                    text=True,
+                    timeout=self.SIM_TIMEOUT,
+                    cwd=self.work_dir,
+                )
+                sim_stdout = sim_result.stdout
+                sim_returncode = sim_result.returncode
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                sim_stdout = ""
+                sim_returncode = -1
+
+            # ── Parse assertion failures ──────────────────────────────────
+            assertion_failures = [
+                line.strip()
+                for line in sim_stdout.splitlines()
+                if line.strip().startswith("FAIL:")
+            ]
+
+            # ── Parse VCD ────────────────────────────────────────────────
+            vcd_summary = self._parse_vcd(vcd_file)
+            vcd_path = vcd_file if os.path.exists(vcd_file) else None
+
+            sim_success = (
+                not timed_out
+                and sim_returncode == 0
+                and not assertion_failures
+            )
+
+            if timed_out:
+                content = (
+                    f"Simulation timed out after {self.SIM_TIMEOUT}s "
+                    "(missing $finish or infinite loop)"
+                )
+            elif not sim_success:
+                failures_text = (
+                    "\n".join(assertion_failures)
+                    if assertion_failures
+                    else "(no explicit FAIL: lines; check sim output)"
+                )
+                content = (
+                    f"Simulation failed — assertion failures:\n{failures_text}\n"
+                    f"Full output:\n{sim_stdout}"
                 )
             else:
-                return Observation(
-                    success=False,
-                    content=f"Simulation failed:\n{sim_result.stderr}\n"
-                            f"Output: {sim_result.stdout}",
-                    metadata={"stage": "simulation"}
+                content = (
+                    f"Simulation passed\n"
+                    f"Output: {sim_stdout}\n"
+                    f"Waveform: {vcd_summary}"
                 )
-                
+
+            return Observation(
+                success=sim_success,
+                content=content,
+                metadata={
+                    "compile_success": compile_success,
+                    "sim_success": sim_success,
+                    "assertion_failures": assertion_failures,
+                    "vcd_file": vcd_path,
+                    "sim_output": sim_stdout,
+                    "compile_errors": "",
+                    "timed_out": timed_out,
+                },
+            )
+
         except subprocess.TimeoutExpired:
-            return Observation(success=False, content="Simulation timed out")
+            return Observation(
+                success=False,
+                content="Compile step timed out",
+                metadata={
+                    "compile_success": False,
+                    "sim_success": False,
+                    "assertion_failures": [],
+                    "vcd_file": None,
+                    "sim_output": "",
+                    "compile_errors": "compile timed out",
+                },
+            )
         except Exception as e:
-            return Observation(success=False, content=f"Simulation error: {str(e)}")
-    
+            logger.exception("VerilogSimulator.execute() raised an exception")
+            return Observation(
+                success=False,
+                content=f"Simulation error: {e}",
+                metadata={
+                    "compile_success": False,
+                    "sim_success": False,
+                    "assertion_failures": [],
+                    "vcd_file": None,
+                    "sim_output": "",
+                    "compile_errors": str(e),
+                },
+            )
+
     def _parse_vcd(self, vcd_file: str) -> str:
-        """Parse VCD waveform file and extract signal transitions."""
-        signals = {}
-        timestamp = 0
-        
+        """Parse VCD waveform file and count declared signals.
+
+        Returns a short summary string.  Handles a missing or empty VCD
+        file gracefully without raising.
+        """
+        if not os.path.exists(vcd_file):
+            return "No VCD file generated"
+
+        signals: dict[str, str] = {}
         try:
-            with open(vcd_file, 'r') as f:
+            with open(vcd_file, "r") as f:
                 for line in f:
                     line = line.strip()
-                    
-                    # Parse $var declarations
+                    # $var wire 1 ! clk $end  →  ref="!", name="clk"
                     if line.startswith("$var"):
                         parts = line.split()
                         if len(parts) >= 5:
-                            signal_name = parts[4].rstrip(";")
                             ref = parts[3]
+                            signal_name = parts[4].rstrip(";")
                             signals[ref] = signal_name
-                    
-                    # Parse timestamp
-                    if line.startswith("#"):
-                        timestamp = int(line[1:])
-                    
-                    # Parse value changes
-                    if line and not line.startswith("$"):
-                        if len(line) >= 2:
-                            value = line[0]
-                            ref = line[1:]
-                            if ref in signals:
-                                pass  # Could build full waveform here
-            
-            return f"Parsed {len(signals)} signals from VCD"
-            
+            return f"VCD: {len(signals)} signal(s) recorded"
         except Exception as e:
-            return f"VCD parse error: {str(e)}"
+            logger.debug("VCD parse warning: %s", e)
+            return f"VCD present but could not be fully parsed: {e}"
 
 
 class ASTWaveformTracer:
