@@ -34,12 +34,13 @@ logging.getLogger("faiss").setLevel(logging.WARNING)
 from verilog_gen.agent.react_engine import ToolRegistry, Observation
 from verilog_gen.agent.gemini_client import GeminiClient
 from verilog_gen.agent.ollama_client import OllamaClient
-from verilog_gen.agent.multi_agent import CoderAgent, ReflexionAgent, DebugAgent
+from verilog_gen.agent.multi_agent import CoderAgent, ReflexionAgent, DebugAgent, TestbenchAgent
 from verilog_gen.vector_db.knowledge_base import VerilogKnowledgeBase
 from verilog_gen.tools.verilog_tools import (
     VerilogSyntaxChecker, VerilogSimulator, ASTWaveformTracer, VerilogKnowledgeRetriever
 )
 from verilog_gen.tools.quick_fixer import VerilogQuickFixer
+from verilog_gen.tools.module_parser import parse_module, ModuleInterface
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,45 @@ class GenerationResult:
             "error_count": len(self.error_messages),
             "timestamp": self.timestamp,
             "output_file": self.output_file
+        }
+
+
+@dataclass
+class SimulationResult:
+    """Result from a simulation run (Task 6)."""
+
+    verilog_file: str
+    testbench_file: Optional[str] = None
+    dut_code: str = ""
+    testbench_code: str = ""
+    # Top-level outcome
+    passed: bool = False
+    # Simulator detail
+    compile_success: bool = False
+    sim_success: bool = False
+    assertion_failures: list[str] = field(default_factory=list)
+    vcd_file: Optional[str] = None
+    sim_output: str = ""
+    compile_errors: str = ""
+    # Retry bookkeeping
+    iterations: int = 0
+    error_messages: list[str] = field(default_factory=list)
+    timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+
+    def to_dict(self) -> dict:
+        return {
+            "verilog_file": self.verilog_file,
+            "testbench_file": self.testbench_file,
+            "passed": self.passed,
+            "compile_success": self.compile_success,
+            "sim_success": self.sim_success,
+            "assertion_failures": self.assertion_failures,
+            "vcd_file": self.vcd_file,
+            "sim_output": self.sim_output,
+            "compile_errors": self.compile_errors,
+            "iterations": self.iterations,
+            "error_count": len(self.error_messages),
+            "timestamp": self.timestamp,
         }
 
 
@@ -207,6 +247,17 @@ class VerilogMaker:
             max_steps=8
         )
         self.quick_fixer = VerilogQuickFixer()
+
+        # TestbenchAgent uses the same client/model as the coder (local Ollama
+        # in hybrid mode) — TB generation is fast and does not need Gemini.
+        self.testbench_agent = TestbenchAgent(
+            llm_client=coder_client,
+            tool_registry=self.tool_registry,
+            model=coder_model,
+        )
+
+        # Keep a direct simulator reference for the simulate() pipeline
+        self.simulator = VerilogSimulator()
 
         logger.info(f"VerilogMaker initialized with backend={backend}, model={model}")
 
@@ -608,3 +659,205 @@ class VerilogMaker:
     def check_ollama_connection(self) -> bool:
         """Alias for check_connection() for backwards compatibility."""
         return self.check_connection()
+
+    # ──────────────────────────────────────────────────────────────────────
+    # Task 6 — Simulation pipeline
+    # ──────────────────────────────────────────────────────────────────────
+
+    def simulate(
+        self,
+        verilog_file: str,
+        testbench_file: Optional[str] = None,
+        specification: str = "",
+    ) -> "SimulationResult":
+        """Simulate a Verilog DUT, auto-generating a testbench if none is given.
+
+        Pipeline:
+          1. Read DUT source from *verilog_file*.
+          2. Parse the module interface (``parse_module``).
+          3. If *testbench_file* is provided, read it; otherwise ask
+             ``TestbenchAgent`` to generate one.
+          4. Compile + run with ``VerilogSimulator``.
+          5. If compilation or simulation fails, invoke
+             ``_fix_simulation_failure()`` for up to 2 DUT fix attempts
+             followed by one TB regeneration attempt.
+          6. Return a :class:`SimulationResult`.
+
+        Args:
+            verilog_file: Path to the Verilog DUT source file.
+            testbench_file: Optional path to a pre-written testbench.
+                If *None*, a testbench is generated automatically.
+            specification: Natural-language description used when generating
+                or regenerating the testbench.
+
+        Returns:
+            :class:`SimulationResult` with full diagnostics.
+        """
+        result = SimulationResult(
+            verilog_file=verilog_file,
+            testbench_file=testbench_file,
+        )
+
+        # ── 1. Read DUT ────────────────────────────────────────────────────
+        try:
+            dut_code = Path(verilog_file).read_text()
+        except OSError as exc:
+            result.error_messages.append(f"Cannot read DUT file: {exc}")
+            return result
+
+        result.dut_code = dut_code
+
+        # ── 2. Parse module interface ──────────────────────────────────────
+        module_info: Optional[ModuleInterface] = None
+        try:
+            module_info = parse_module(dut_code)
+            logger.info(f"Parsed DUT module: {module_info.name}")
+        except ValueError as exc:
+            logger.warning(f"parse_module failed: {exc}; proceeding without interface info")
+
+        # ── 3. Obtain testbench ───────────────────────────────────────────
+        if testbench_file is not None:
+            try:
+                tb_code = Path(testbench_file).read_text()
+                result.testbench_file = testbench_file
+            except OSError as exc:
+                result.error_messages.append(f"Cannot read testbench file: {exc}")
+                return result
+        else:
+            logger.info("No testbench provided — generating via TestbenchAgent…")
+            tb_code = self.testbench_agent.generate_testbench(
+                dut_code=dut_code,
+                specification=specification,
+                module_info=module_info,
+            )
+            tb_code = self._extract_verilog_from_response(tb_code) or tb_code
+
+        result.testbench_code = tb_code
+
+        # ── 4. Compile + simulate ──────────────────────────────────────────
+        result = self._run_simulation(result)
+
+        # ── 5. Fix loop if needed ─────────────────────────────────────────
+        if not result.passed:
+            result = self._fix_simulation_failure(
+                result, module_info=module_info, specification=specification
+            )
+
+        logger.info(
+            f"simulate() finished: passed={result.passed}, "
+            f"iterations={result.iterations}"
+        )
+        return result
+
+    def _run_simulation(self, result: "SimulationResult") -> "SimulationResult":
+        """Run compile+simulate and populate *result* in place."""
+        obs = self.simulator.execute(
+            dut_code=result.dut_code,
+            testbench_code=result.testbench_code,
+        )
+        meta = obs.metadata or {}
+        result.compile_success = meta.get("compile_success", False)
+        result.sim_success = meta.get("sim_success", False)
+        result.assertion_failures = meta.get("assertion_failures", [])
+        result.vcd_file = meta.get("vcd_file")
+        result.sim_output = meta.get("sim_output", "")
+        result.compile_errors = meta.get("compile_errors", "")
+        result.passed = obs.success
+        if not obs.success:
+            result.error_messages.append(obs.content[:500])
+        return result
+
+    def _fix_simulation_failure(
+        self,
+        result: "SimulationResult",
+        module_info: Optional[ModuleInterface],
+        specification: str,
+    ) -> "SimulationResult":
+        """Attempt to repair a failing simulation.
+
+        Strategy:
+          1. Up to 2 attempts: ask ``DebugAgent`` to fix the *DUT* then
+             re-simulate.
+          2. If DUT fixes are exhausted (or the failure looks like a TB
+             issue), regenerate the testbench with ``TestbenchAgent`` and
+             re-simulate once.
+
+        The result is updated in place and returned.
+        """
+        MAX_DUT_FIXES = 2
+        dut_code = result.dut_code
+
+        for attempt in range(MAX_DUT_FIXES):
+            result.iterations += 1
+            logger.info(
+                f"_fix_simulation_failure: DUT fix attempt "
+                f"{attempt + 1}/{MAX_DUT_FIXES}"
+            )
+
+            error_context = (
+                f"COMPILE ERRORS:\n{result.compile_errors}\n\n"
+                f"ASSERTION FAILURES:\n"
+                + "\n".join(result.assertion_failures or ["(none — check sim output)"])
+                + f"\n\nSIM OUTPUT:\n{result.sim_output[:1000]}"
+            )
+
+            fixed_dut = self.debug.debug_failure(
+                dut_code=dut_code,
+                testbench_code=result.testbench_code,
+                failing_signal="unknown",
+            )
+            fixed_dut = self._extract_verilog_from_response(fixed_dut) or fixed_dut
+
+            if not fixed_dut or fixed_dut.strip() == dut_code.strip():
+                logger.warning(f"DUT fix attempt {attempt + 1} returned unchanged code; skipping")
+                result.error_messages.append(
+                    f"DUT fix attempt {attempt + 1}: no change produced"
+                )
+                continue
+
+            dut_code = fixed_dut
+            result.dut_code = fixed_dut
+
+            result = self._run_simulation(result)
+            if result.passed:
+                logger.info(f"DUT fix attempt {attempt + 1} resolved the failure")
+                return result
+
+            logger.warning(f"DUT fix attempt {attempt + 1} did not resolve the failure")
+
+        # ── TB regeneration fallback ───────────────────────────────────────
+        result.iterations += 1
+        logger.info("_fix_simulation_failure: regenerating testbench…")
+
+        error_for_tb = (
+            result.compile_errors or
+            "\n".join(result.assertion_failures) or
+            result.sim_output[:500]
+        )
+
+        if result.compile_errors:
+            # Compilation errors → broken TB → use reflexion prompt
+            new_tb = self.testbench_agent.fix_testbench(
+                dut_code=result.dut_code,
+                testbench_code=result.testbench_code,
+                error_info=error_for_tb,
+                module_info=module_info,
+            )
+        else:
+            # Simulation assertion failures → regenerate fresh
+            new_tb = self.testbench_agent.generate_testbench(
+                dut_code=result.dut_code,
+                specification=specification,
+                module_info=module_info,
+            )
+
+        new_tb = self._extract_verilog_from_response(new_tb) or new_tb
+        result.testbench_code = new_tb
+
+        result = self._run_simulation(result)
+        if result.passed:
+            logger.info("TB regeneration resolved the failure")
+        else:
+            logger.warning("TB regeneration did not resolve the failure")
+
+        return result
