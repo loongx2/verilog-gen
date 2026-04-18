@@ -16,8 +16,11 @@ from verilog_gen.agent.react_engine import (
 from verilog_gen.prompts.templates import (
     CODER_SYSTEM_PROMPT,
     REFLEXION_SYSTEM_PROMPT,
-    DEBUG_SYSTEM_PROMPT
+    DEBUG_SYSTEM_PROMPT,
+    TESTBENCH_SYSTEM_PROMPT,
+    TESTBENCH_REFLEXION_PROMPT,
 )
+from verilog_gen.tools.module_parser import ModuleInterface
 
 logger = logging.getLogger(__name__)
 
@@ -300,3 +303,133 @@ class DebugAgent(BaseReActAgent):
 
         self.run(task)
         return self.get_final_output() or ""
+
+
+class TestbenchAgent(BaseReActAgent):
+    """
+    Generates self-checking Verilog testbenches for a given DUT.
+
+    Mirrors CoderAgent: direct LLM call, no ReAct loop, to avoid
+    the brittle Verilog-inside-JSON encoding problem.
+
+    Depends on:
+      - Task 1: ModuleInterface / parse_module
+      - Task 3: TESTBENCH_SYSTEM_PROMPT
+      - Task 4: TESTBENCH_REFLEXION_PROMPT (used in fix_testbench)
+    """
+
+    def __init__(self, llm_client: Any, tool_registry: ToolRegistry, **kwargs):
+        super().__init__(
+            name="Testbench",
+            role="Verilog Verification Engineer",
+            llm_client=llm_client,
+            tool_registry=tool_registry,
+            **kwargs
+        )
+
+    def get_system_prompt(self) -> str:
+        return TESTBENCH_SYSTEM_PROMPT
+
+    # ── Required BaseReActAgent abstract methods (not used — direct call only) ──
+
+    def parse_thought(self, llm_output: str) -> Thought:
+        thought_match = re.search(r"Thought:\s*(.+?)(?:\n|$)", llm_output)
+        reasoning = thought_match.group(1) if thought_match else "Writing testbench"
+        return Thought(reasoning=reasoning, next_step="Testbench generation")
+
+    def parse_action(self, llm_output: str) -> Optional[Action]:
+        return Action(
+            action_type=ActionType.TERMINATE,
+            parameters={"code": llm_output},
+            tool_name=None,
+        )
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    def generate_testbench(
+        self,
+        dut_code: str,
+        specification: str,
+        module_info: Optional[ModuleInterface] = None,
+    ) -> str:
+        """Generate a self-checking testbench for *dut_code*.
+
+        Args:
+            dut_code: Complete Verilog source of the DUT module.
+            specification: Natural-language description of DUT behaviour.
+            module_info: Optional pre-parsed :class:`ModuleInterface`.
+                If *None*, the method calls ``parse_module(dut_code)``
+                internally so callers need not parse separately.
+
+        Returns:
+            A complete ``module tb; ... endmodule`` Verilog string.
+        """
+        if module_info is None:
+            from verilog_gen.tools.module_parser import parse_module
+            try:
+                module_info = parse_module(dut_code)
+            except ValueError:
+                logger.warning("TestbenchAgent: parse_module failed; proceeding without interface info")
+                module_info = None
+
+        interface_block = (
+            f"DUT INTERFACE:\n{module_info.format_for_prompt()}\n\n"
+            if module_info is not None
+            else ""
+        )
+
+        prompt = (
+            f"{interface_block}"
+            f"DUT CODE:\n{dut_code}\n\n"
+            f"SPECIFICATION:\n{specification}"
+        )
+
+        return self.llm_client.generate(
+            prompt=prompt,
+            model=self.model,
+            system=self.get_system_prompt(),
+        )
+
+    def fix_testbench(
+        self,
+        dut_code: str,
+        testbench_code: str,
+        error_info: str,
+        module_info: Optional[ModuleInterface] = None,
+    ) -> str:
+        """Repair a broken testbench using the reflexion prompt.
+
+        Args:
+            dut_code: Original DUT Verilog source.
+            testbench_code: Broken testbench that produced *error_info*.
+            error_info: Compiler / simulator error messages.
+            module_info: Optional pre-parsed :class:`ModuleInterface`.
+
+        Returns:
+            A repaired ``module tb; ... endmodule`` Verilog string.
+        """
+        if module_info is None:
+            from verilog_gen.tools.module_parser import parse_module
+            try:
+                module_info = parse_module(dut_code)
+            except ValueError:
+                module_info = None
+
+        interface_block = (
+            f"DUT INTERFACE:\n{module_info.format_for_prompt()}\n\n"
+            if module_info is not None
+            else ""
+        )
+
+        prompt = (
+            f"{interface_block}"
+            f"ERROR MESSAGES:\n{error_info}\n\n"
+            f"BROKEN TESTBENCH:\n{testbench_code}\n\n"
+            f"DUT CODE:\n{dut_code}"
+        )
+
+        return self.llm_client.generate(
+            prompt=prompt,
+            model=self.model,
+            system=TESTBENCH_REFLEXION_PROMPT,
+        )

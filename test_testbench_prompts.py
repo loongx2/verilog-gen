@@ -235,12 +235,7 @@ class TestPromptWithModuleInterface:
 # ---------------------------------------------------------------------------
 # 5. Live LLM round-trip (skipped unless --run-live is passed)
 # ---------------------------------------------------------------------------
-# pytest_addoption must live in conftest.py — see conftest.py at project root.
-
-@pytest.fixture
-def run_live(request):
-    return request.config.getoption("--run-live", default=False)
-
+# run_live fixture and --run-live option are defined in conftest.py.
 
 @pytest.mark.usefixtures("run_live")
 class TestLiveRoundTrip:
