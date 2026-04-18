@@ -384,7 +384,6 @@ class TestbenchAgent(BaseReActAgent):
 
         prompt = (
             f"{interface_block}"
-            f"DUT CODE:\n{dut_code}\n\n"
             f"SPECIFICATION:\n{specification}"
         )
 
@@ -401,6 +400,7 @@ class TestbenchAgent(BaseReActAgent):
         testbench_code: str,
         error_info: str,
         module_info: Optional[ModuleInterface] = None,
+        specification: str = "",
     ) -> str:
         """Repair a broken testbench using the reflexion prompt.
 
@@ -426,11 +426,14 @@ class TestbenchAgent(BaseReActAgent):
             else ""
         )
 
+        spec_block = f"SPECIFICATION:\n{specification}\n\n" if specification else ""
+
         prompt = (
             f"{interface_block}"
+            f"{spec_block}"
             f"ERROR MESSAGES:\n{error_info}\n\n"
             f"BROKEN TESTBENCH:\n{testbench_code}\n\n"
-            f"DUT CODE:\n{dut_code}"
+            f"DUT CODE:\n{dut_code[:3000]}"
         )
 
         return self.llm_client.generate(

@@ -32,6 +32,7 @@ class GeminiClient:
         default_model: str = "gemini-2.5-flash",
         temperature: float = 0.7,
         max_tokens: int = 4096,
+        thinking_budget: int = 1024,
     ):
         if not HAS_GENAI:
             raise ImportError(
@@ -48,6 +49,7 @@ class GeminiClient:
         self.default_model = default_model
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.thinking_budget = thinking_budget
 
     def generate(
         self,
@@ -79,6 +81,7 @@ class GeminiClient:
             temperature=temp,
             max_output_tokens=tokens,
             system_instruction=system,
+            thinking_config=types.ThinkingConfig(thinking_budget=self.thinking_budget),
         )
 
         try:
@@ -105,6 +108,7 @@ class GeminiClient:
                         temperature=temp,
                         max_output_tokens=new_tokens,
                         system_instruction=system,
+                        thinking_config=types.ThinkingConfig(thinking_budget=self.thinking_budget),
                     )
                     response = self._client.models.generate_content(
                         model=model_name,

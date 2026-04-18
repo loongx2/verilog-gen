@@ -251,16 +251,19 @@ class VerilogMaker:
         )
         self.quick_fixer = VerilogQuickFixer()
 
-        # TestbenchAgent: in hybrid mode use the fast Gemini debugger_client so
-        # that testbench generation takes seconds rather than 10-15 min with Ollama.
-        # In pure-ollama or pure-gemini mode both clients are the same, so this
-        # has no effect outside of hybrid.
-        tb_client = debugger_client if backend == "hybrid" else coder_client
-        tb_model  = debugger_model  if backend == "hybrid" else coder_model
-        self.testbench_agent = TestbenchAgent(
-            llm_client=tb_client,
+        # Two TestbenchAgent instances for hybrid TB generation:
+        #   tb_drafter — local Ollama (free, fast) for the initial draft
+        #   tb_refiner — Gemini (accurate) for iterative refinement rounds
+        # In pure-ollama or pure-gemini mode both point to the same client.
+        self.tb_drafter = TestbenchAgent(
+            llm_client=coder_client,
             tool_registry=self.tool_registry,
-            model=tb_model,
+            model=coder_model,
+        )
+        self.tb_refiner = TestbenchAgent(
+            llm_client=debugger_client,
+            tool_registry=self.tool_registry,
+            model=debugger_model,
         )
 
         # Keep a direct simulator reference for the simulate() pipeline.
@@ -270,6 +273,11 @@ class VerilogMaker:
         self.simulator = VerilogSimulator(work_dir=str(_vcd_dir))
 
         logger.info(f"VerilogMaker initialized with backend={backend}, model={model}")
+
+    @property
+    def testbench_agent(self) -> "TestbenchAgent":
+        """Backward-compatible alias — returns tb_drafter."""
+        return self.tb_drafter
 
     def _setup_tools(self) -> ToolRegistry:
         """Initialize and register all tools."""
@@ -565,11 +573,17 @@ class VerilogMaker:
         return result
 
     @staticmethod
-    def _extract_verilog_from_response(text: str) -> Optional[str]:
+    def _extract_verilog_from_response(text: str, prefer_tb: bool = False) -> Optional[str]:
         """Extract Verilog module(s) from LLM response.
 
         The LLM may return a mix of explanation text, markdown code fences,
         JSON wrappers, and code. We extract complete module blocks.
+
+        Args:
+            text: Raw LLM response text.
+            prefer_tb: When True, try to extract ``module tb`` first before
+                falling back to the first module found.  Use for TB responses
+                to avoid accidentally grabbing an echoed DUT module.
 
         Returns the complete module found, or None.
         """
@@ -594,6 +608,11 @@ class VerilogMaker:
                 return mod_match.group(1).strip()
 
         # Look for module ... endmodule block (non-greedy first endmodule)
+        if prefer_tb:
+            # Try module tb specifically first to avoid grabbing an echoed DUT
+            tb_match = re.search(r'(module\s+tb\b.*?endmodule)', text, re.DOTALL)
+            if tb_match:
+                return tb_match.group(1).strip()
         match = re.search(r'(module\s+\w+.*?endmodule)', text, re.DOTALL)
         if match:
             return match.group(1).strip()
@@ -633,40 +652,96 @@ class VerilogMaker:
 
     @staticmethod
     def _is_valid_tb(tb_code: str, dut_code: str) -> tuple[bool, str]:
-        """Run iverilog -t null on DUT + TB together.
+        """Run iverilog -t null on DUT + TB, then apply structural checks.
 
         Returns (valid: bool, error_msg: str).  The DUT must be included so
         that the module instantiation inside the TB resolves correctly.
         """
         import tempfile, subprocess, os
-        try:
-            with (
-                tempfile.NamedTemporaryFile(mode="w", suffix="_dut.v", delete=False) as dut_f,
-                tempfile.NamedTemporaryFile(mode="w", suffix="_tb.v",  delete=False) as tb_f,
-            ):
-                dut_f.write(dut_code)
-                tb_f.write(tb_code)
-                dut_path = dut_f.name
-                tb_path  = tb_f.name
 
-            result = subprocess.run(
+        dut_path: Optional[str] = None
+        tb_path: Optional[str] = None
+        try:
+            dut_f = tempfile.NamedTemporaryFile(mode="w", suffix="_dut.v", delete=False)
+            tb_f  = tempfile.NamedTemporaryFile(mode="w", suffix="_tb.v",  delete=False)
+            dut_f.write(dut_code); dut_f.close()
+            tb_f.write(tb_code);   tb_f.close()
+            dut_path = dut_f.name
+            tb_path  = tb_f.name
+
+            proc = subprocess.run(
                 ["iverilog", "-t", "null", dut_path, tb_path],
                 capture_output=True,
                 text=True,
                 timeout=15,
             )
-            return result.returncode == 0, result.stderr.strip()
+            if proc.returncode != 0:
+                return False, proc.stderr.strip()
         except FileNotFoundError:
-            # iverilog not installed — skip check
-            return True, ""
+            pass  # iverilog not installed — skip syntax check, still run structural checks
         except subprocess.TimeoutExpired:
             return False, "iverilog syntax check timed out"
         finally:
             for p in (dut_path, tb_path):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+                if p:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+
+        # ── Structural checks ─────────────────────────────────────────────
+        issues: list[str] = []
+
+        # 1. Module is named 'tb'
+        if not re.search(r'module\s+tb\b', tb_code):
+            issues.append("STRUCTURAL: testbench module must be named 'tb'")
+
+        # 2. Has $finish
+        if '$finish' not in tb_code:
+            issues.append("STRUCTURAL: missing $finish — simulation will hang")
+
+        # 3. Has assertions
+        if not any(kw in tb_code for kw in ('fail_count', 'FAIL', '$error', 'assert')):
+            issues.append("STRUCTURAL: no assertions found — testbench is not self-checking")
+
+        # 4. DUT is instantiated
+        dut_name_match = re.search(r'module\s+(\w+)', dut_code)
+        if dut_name_match and dut_name_match.group(1) not in tb_code:
+            issues.append(
+                f"STRUCTURAL: testbench does not instantiate DUT module "
+                f"'{dut_name_match.group(1)}'"
+            )
+
+        # 5. No bare multi-statement tasks (Verilog-2001 violation)
+        for task_body in re.findall(
+            r'task\s+\w+[^;]*;(.*?)endtask', tb_code, re.DOTALL
+        ):
+            stripped = task_body.strip()
+            if stripped and not re.match(r'^\s*begin\b', stripped):
+                stmt_lines = [
+                    l.strip() for l in task_body.splitlines()
+                    if l.strip() and not l.strip().startswith('//')
+                ]
+                if len(stmt_lines) > 1:
+                    issues.append(
+                        "STRUCTURAL: task needs begin/end for multiple statements (Verilog-2001)"
+                    )
+                    break
+
+        # 6. No SystemVerilog-only constructs
+        for construct, msg in [
+            ('logic ', "STRUCTURAL: 'logic' type requires SystemVerilog — use 'reg' or 'wire'"),
+            ('always_ff', "STRUCTURAL: 'always_ff' requires SystemVerilog — use 'always @(posedge ...)'"),
+            ('always_comb', "STRUCTURAL: 'always_comb' requires SystemVerilog — use 'always @(*)'"),
+            ('always_latch', "STRUCTURAL: 'always_latch' requires SystemVerilog"),
+        ]:
+            if construct in tb_code:
+                issues.append(msg)
+                break
+
+        if issues:
+            return False, "\n".join(issues)
+        return True, ""
 
     def _debug(self, result: GenerationResult) -> GenerationResult:
         """Debug functional failures."""
@@ -793,30 +868,33 @@ class VerilogMaker:
                 return result
         else:
             logger.info("No testbench provided — generating via TestbenchAgent…")
-            MAX_TB_ATTEMPTS = 3
+            MAX_TB_ATTEMPTS = 6
             tb_code = None
             tb_is_valid = False
+            tb_error_history: list[str] = []
 
             for tb_attempt in range(MAX_TB_ATTEMPTS):
                 if tb_attempt == 0:
-                    raw_tb = self.testbench_agent.generate_testbench(
+                    logger.info("TB draft via Ollama (attempt 1/6)…")
+                    raw_tb = self.tb_drafter.generate_testbench(
                         dut_code=dut_code,
                         specification=specification,
                         module_info=module_info,
                     )
                 else:
                     logger.info(
-                        f"TB generation attempt {tb_attempt + 1}/{MAX_TB_ATTEMPTS}: "
-                        f"fixing syntax errors…"
+                        f"TB refine via Gemini (attempt {tb_attempt + 1}/{MAX_TB_ATTEMPTS}): "
+                        f"fixing errors…"
                     )
-                    raw_tb = self.testbench_agent.fix_testbench(
+                    raw_tb = self.tb_refiner.fix_testbench(
                         dut_code=dut_code,
                         testbench_code=tb_code,
-                        error_info=tb_err,
+                        error_info="\n\n".join(tb_error_history),
                         module_info=module_info,
+                        specification=specification,
                     )
 
-                extracted = self._extract_verilog_from_response(raw_tb)
+                extracted = self._extract_verilog_from_response(raw_tb, prefer_tb=True)
                 if not extracted:
                     logger.warning(f"TB attempt {tb_attempt + 1}: extraction returned nothing")
                     continue
@@ -832,6 +910,9 @@ class VerilogMaker:
                         f"TB attempt {tb_attempt + 1} has syntax errors: {tb_err[:200]}"
                     )
                     tb_code = extracted  # keep for fix_testbench on next iteration
+                    tb_error_history.append(
+                        f"=== Attempt {tb_attempt + 1} errors ===\n{tb_err}"
+                    )
 
             if tb_code is None:
                 result.error_messages.append("All TB generation attempts failed")
@@ -955,36 +1036,41 @@ class VerilogMaker:
                 logger.warning(f"DUT fix attempt {attempt + 1} did not resolve the failure")
 
         # ── TB regeneration fallback ───────────────────────────────────────
-        MAX_TB_FIXES = 3
+        MAX_TB_FIXES = 6
         logger.info("_fix_simulation_failure: regenerating testbench…")
 
         current_tb = result.testbench_code
-        tb_err_info = (
+        initial_err = (
             result.compile_errors or
             "\n".join(result.assertion_failures) or
             result.sim_output[:500]
         )
+        tb_error_history: list[str] = [f"=== Initial failure ===\n{initial_err}"]
 
         for tb_attempt in range(MAX_TB_FIXES):
             result.iterations += 1
+            cumulative_errors = "\n\n".join(tb_error_history)
 
             if tb_attempt == 0 and not result.compile_errors:
-                # First attempt with assertion failures → regenerate fresh
-                raw_tb = self.testbench_agent.generate_testbench(
+                # First attempt with assertion failures → regenerate fresh via Ollama
+                logger.info("TB regen via Ollama (attempt 1/6)…")
+                raw_tb = self.tb_drafter.generate_testbench(
                     dut_code=result.dut_code,
                     specification=specification,
                     module_info=module_info,
                 )
             else:
-                # Compile errors or subsequent attempts → fix existing TB
-                raw_tb = self.testbench_agent.fix_testbench(
+                # Compile errors or subsequent attempts → fix via Gemini
+                logger.info(f"TB fix via Gemini (attempt {tb_attempt + 1}/{MAX_TB_FIXES})…")
+                raw_tb = self.tb_refiner.fix_testbench(
                     dut_code=result.dut_code,
                     testbench_code=current_tb,
-                    error_info=tb_err_info,
+                    error_info=cumulative_errors,
                     module_info=module_info,
+                    specification=specification,
                 )
 
-            extracted_tb = self._extract_verilog_from_response(raw_tb)
+            extracted_tb = self._extract_verilog_from_response(raw_tb, prefer_tb=True)
             if not extracted_tb or not self._is_complete_module(extracted_tb):
                 logger.warning(
                     f"TB fix attempt {tb_attempt + 1}/{MAX_TB_FIXES}: "
@@ -999,7 +1085,9 @@ class VerilogMaker:
                     f"failed syntax check: {tb_err[:200]}"
                 )
                 current_tb = extracted_tb  # keep for next fix attempt
-                tb_err_info = tb_err
+                tb_error_history.append(
+                    f"=== Attempt {tb_attempt + 1} syntax errors ===\n{tb_err}"
+                )
                 continue
 
             # TB passed syntax check — run simulation
@@ -1015,10 +1103,13 @@ class VerilogMaker:
                 f"but simulation still failed"
             )
             current_tb = extracted_tb
-            tb_err_info = (
+            sim_err = (
                 result.compile_errors or
                 "\n".join(result.assertion_failures) or
                 result.sim_output[:500]
+            )
+            tb_error_history.append(
+                f"=== Attempt {tb_attempt + 1} sim failure ===\n{sim_err}"
             )
 
         logger.warning("All TB fix attempts exhausted")

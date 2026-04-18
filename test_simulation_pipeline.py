@@ -168,7 +168,8 @@ def _make_mock_maker() -> tuple[VerilogMaker, MagicMock, MagicMock]:
     mock_tb = MagicMock(spec=TestbenchAgent)
     mock_tb.generate_testbench.return_value = COUNTER_TB_GOOD
     mock_tb.fix_testbench.return_value = COUNTER_TB_GOOD
-    maker.testbench_agent = mock_tb
+    maker.tb_drafter = mock_tb
+    maker.tb_refiner = mock_tb
 
     mock_debug = MagicMock()
     mock_debug.debug_failure.return_value = COUNTER_V
@@ -231,6 +232,11 @@ class TestVerilogMakerInit:
             MockKB.return_value.search_by_category.return_value = []
             MockKB.return_value.load_default_knowledge.return_value = None
             maker = VerilogMaker(backend="ollama", model="x")
+        assert hasattr(maker, "tb_drafter")
+        assert isinstance(maker.tb_drafter, TestbenchAgent)
+        assert hasattr(maker, "tb_refiner")
+        assert isinstance(maker.tb_refiner, TestbenchAgent)
+        # backward-compat property
         assert hasattr(maker, "testbench_agent")
         assert isinstance(maker.testbench_agent, TestbenchAgent)
 
