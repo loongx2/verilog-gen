@@ -203,7 +203,8 @@ class ReflexionAgent(BaseReActAgent):
         return self.llm_client.generate(
             prompt=task,
             model=self.model,
-            system=self.get_system_prompt()
+            system=self.get_system_prompt(),
+            max_tokens=8192,
         )
 
 
@@ -391,6 +392,7 @@ class TestbenchAgent(BaseReActAgent):
             prompt=prompt,
             model=self.model,
             system=self.get_system_prompt(),
+            max_tokens=8192,
         )
 
     def fix_testbench(
@@ -435,4 +437,5 @@ class TestbenchAgent(BaseReActAgent):
             prompt=prompt,
             model=self.model,
             system=TESTBENCH_REFLEXION_PROMPT,
+            max_tokens=8192,
         )
