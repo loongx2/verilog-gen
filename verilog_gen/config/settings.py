@@ -18,6 +18,7 @@ class Config:
     model: str = os.getenv("VERILOG_MODEL", "gemini-2.5-flash")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "qwen3.5:9b")   # local model for hybrid generation
+    ollama_timeout: int = int(os.getenv("OLLAMA_TIMEOUT", "600"))   # seconds per Ollama request
     debug_model: str = os.getenv("DEBUG_MODEL", "gemini-2.5-flash")  # online model for hybrid debug
     temperature: float = 0.7
     max_tokens: int = 4096
@@ -51,6 +52,7 @@ class Config:
             model=os.getenv("VERILOG_MODEL", cls.model),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", cls.ollama_base_url),
             ollama_model=os.getenv("OLLAMA_MODEL", cls.ollama_model),
+            ollama_timeout=int(os.getenv("OLLAMA_TIMEOUT", cls.ollama_timeout)),
             debug_model=os.getenv("DEBUG_MODEL", cls.debug_model),
             temperature=float(os.getenv("VERILOG_TEMPERATURE", cls.temperature)),
             max_tokens=int(os.getenv("VERILOG_MAX_TOKENS", cls.max_tokens)),
@@ -67,6 +69,7 @@ class Config:
             "model": self.model,
             "ollama_base_url": self.ollama_base_url,
             "ollama_model": self.ollama_model,
+            "ollama_timeout": self.ollama_timeout,
             "debug_model": self.debug_model,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,

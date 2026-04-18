@@ -34,7 +34,7 @@ class OllamaClient:
         default_model: str = "gemma4:e4b",
         temperature: float = 0.7,
         max_tokens: int = 16384,
-        timeout: int = 120
+        timeout: int = 600
     ):
         self.base_url = base_url
         self.default_model = default_model

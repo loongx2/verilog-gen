@@ -247,6 +247,7 @@ def generate_and_validate(
     backend: str = "hybrid",
     ollama_base_url: str = "http://localhost:11434",
     ollama_model: str = "qwen3.5:9b",
+    ollama_timeout: int = 600,
     debug_model: str = "gemini-2.5-flash",
     output_dir: str = "output/test_generation",
     max_attempts: int = 5,
@@ -287,6 +288,7 @@ def generate_and_validate(
             backend=backend,
             ollama_base_url=ollama_base_url,
             ollama_model=ollama_model,
+            ollama_timeout=ollama_timeout,
             debug_model=debug_model,
             output_dir=output_dir,
             persist_kb=True,
@@ -403,6 +405,7 @@ def run_single_test(
     backend: str = "hybrid",
     ollama_base_url: str = "http://localhost:11434",
     ollama_model: str = "qwen3.5:9b",
+    ollama_timeout: int = 600,
     debug_model: str = "gemini-2.5-flash",
     skip_simulate: bool = False,
 ) -> TestResult:
@@ -413,6 +416,7 @@ def run_single_test(
         backend=backend,
         ollama_base_url=ollama_base_url,
         ollama_model=ollama_model,
+        ollama_timeout=ollama_timeout,
         debug_model=debug_model,
         skip_simulate=skip_simulate,
     )
@@ -426,6 +430,7 @@ def run_all_tests(
     backend: str = "hybrid",
     ollama_base_url: str = "http://localhost:11434",
     ollama_model: str = "qwen3.5:9b",
+    ollama_timeout: int = 600,
     debug_model: str = "gemini-2.5-flash",
     skip_simulate: bool = False,
 ) -> list[TestResult]:
@@ -453,6 +458,7 @@ def run_all_tests(
             backend=backend,
             ollama_base_url=ollama_base_url,
             ollama_model=ollama_model,
+            ollama_timeout=ollama_timeout,
             debug_model=debug_model,
             skip_simulate=skip_simulate,
         )
@@ -648,6 +654,12 @@ def main():
         help="Gemini model for hybrid debug/reflexion (default: gemini-2.5-flash)",
     )
     parser.add_argument(
+        "--ollama-timeout",
+        type=int,
+        default=int(os.getenv("OLLAMA_TIMEOUT", "600")),
+        help="Seconds to wait for each Ollama request (default: 600)",
+    )
+    parser.add_argument(
         "--skip-simulate",
         action="store_true",
         help="Skip simulation step — validate syntax only (faster)",
@@ -684,6 +696,7 @@ def main():
             backend=args.backend,
             ollama_base_url=args.ollama_url,
             ollama_model=args.ollama_model,
+            ollama_timeout=args.ollama_timeout,
             debug_model=args.debug_model,
             skip_simulate=args.skip_simulate,
         )]
@@ -694,6 +707,7 @@ def main():
             backend=args.backend,
             ollama_base_url=args.ollama_url,
             ollama_model=args.ollama_model,
+            ollama_timeout=args.ollama_timeout,
             debug_model=args.debug_model,
             skip_simulate=args.skip_simulate,
         )

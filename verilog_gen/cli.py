@@ -56,6 +56,8 @@ def cli():
               help="Ollama model for local/hybrid generation (default: qwen3.5:9b)")
 @click.option("--debug-model", default=None,
               help="Gemini model for hybrid debug/reflexion (default: gemini-2.5-flash)")
+@click.option("--ollama-timeout", default=None, type=int,
+              help="Seconds to wait for each Ollama request (default: 600)")
 @click.option("--output-dir", "-o", default=None, help="Output directory")
 @click.option("--max-attempts", default=None, type=int, help="Maximum code generation attempts")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
@@ -66,6 +68,7 @@ def generate(
     backend: str,
     ollama_model: str,
     debug_model: str,
+    ollama_timeout: int,
     output_dir: str,
     max_attempts: int,
     verbose: bool
@@ -96,6 +99,8 @@ def generate(
         config.ollama_model = ollama_model
     if debug_model:
         config.debug_model = debug_model
+    if ollama_timeout is not None:
+        config.ollama_timeout = ollama_timeout
     if output_dir:
         config.output_dir = output_dir
     if max_attempts:
@@ -131,6 +136,7 @@ def generate(
             backend=config.backend,
             ollama_base_url=config.ollama_base_url,
             ollama_model=config.ollama_model,
+            ollama_timeout=config.ollama_timeout,
             debug_model=config.debug_model,
             output_dir=config.output_dir,
             persist_kb=config.kb_persist,
@@ -274,6 +280,7 @@ def simulate(
             backend=config.backend,
             ollama_base_url=config.ollama_base_url,
             ollama_model=config.ollama_model,
+            ollama_timeout=config.ollama_timeout,
             debug_model=config.debug_model,
             output_dir=config.output_dir,
             persist_kb=config.kb_persist,

@@ -148,6 +148,7 @@ class VerilogMaker:
         backend: str = "gemini",
         ollama_base_url: str = "http://localhost:11434",
         ollama_model: str = "qwen2.5:7b",
+        ollama_timeout: int = 600,
         debug_model: str = "gemini-2.5-flash",
         output_dir: str = "output",
         persist_kb: bool = True,
@@ -182,7 +183,8 @@ class VerilogMaker:
             self.llm_client = OllamaClient(
                 base_url=ollama_base_url,
                 default_model=model,
-                temperature=temperature
+                temperature=temperature,
+                timeout=ollama_timeout,
             )
             coder_client = self.llm_client
             coder_model = model
@@ -194,7 +196,8 @@ class VerilogMaker:
             self.llm_client = OllamaClient(
                 base_url=ollama_base_url,
                 default_model=ollama_model,
-                temperature=temperature
+                temperature=temperature,
+                timeout=ollama_timeout,
             )
             self._debug_client = GeminiClient(
                 default_model=debug_model,
