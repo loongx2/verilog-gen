@@ -312,7 +312,8 @@ def generate_and_validate(
             return result
 
         # ── Step 1: Generate ──────────────────────────────────────────────────
-        _status(f"Generating Verilog (timeout: {_timer_str(timeout)})...")
+        _llm_timeout = ollama_timeout if backend in ("ollama", "hybrid") else timeout
+        _status(f"Generating Verilog (LLM timeout: {_timer_str(_llm_timeout)})...")
         gen_start = time.time()
         gen_result: GenerationResult = _generate_with_timeout(vm, specification, timeout)
         result.gen_elapsed = time.time() - gen_start
@@ -353,7 +354,7 @@ def generate_and_validate(
             result.elapsed = time.time() - start_time
             return result
 
-        _status(f"Simulating (timeout: {_timer_str(sim_timeout)})...")
+        _status(f"Simulating (LLM timeout: {_timer_str(_llm_timeout)})...")
         sim_start = time.time()
         sim_result: SimulationResult = _simulate_with_timeout(
             vm, gen_result.output_file, specification, sim_timeout
