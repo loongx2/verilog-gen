@@ -792,22 +792,47 @@ class VerilogMaker:
                 return result
         else:
             logger.info("No testbench provided — generating via TestbenchAgent…")
-            tb_code = self.testbench_agent.generate_testbench(
-                dut_code=dut_code,
-                specification=specification,
-                module_info=module_info,
-            )
-            extracted = self._extract_verilog_from_response(tb_code)
-            if extracted:
+            MAX_TB_ATTEMPTS = 3
+            tb_code = None
+
+            for tb_attempt in range(MAX_TB_ATTEMPTS):
+                if tb_attempt == 0:
+                    raw_tb = self.testbench_agent.generate_testbench(
+                        dut_code=dut_code,
+                        specification=specification,
+                        module_info=module_info,
+                    )
+                else:
+                    logger.info(
+                        f"TB generation attempt {tb_attempt + 1}/{MAX_TB_ATTEMPTS}: "
+                        f"fixing syntax errors…"
+                    )
+                    raw_tb = self.testbench_agent.fix_testbench(
+                        dut_code=dut_code,
+                        testbench_code=tb_code,
+                        error_info=tb_err,
+                        module_info=module_info,
+                    )
+
+                extracted = self._extract_verilog_from_response(raw_tb)
+                if not extracted:
+                    logger.warning(f"TB attempt {tb_attempt + 1}: extraction returned nothing")
+                    continue
+
                 tb_valid, tb_err = self._is_valid_tb(extracted, dut_code)
                 if tb_valid:
                     tb_code = extracted
+                    logger.info(f"TB generation succeeded on attempt {tb_attempt + 1}")
+                    break
                 else:
                     logger.warning(
-                        f"Generated TB has syntax errors; using raw LLM output: {tb_err[:200]}"
+                        f"TB attempt {tb_attempt + 1} has syntax errors: {tb_err[:200]}"
                     )
-                    tb_code = extracted  # still use it; _run_simulation will surface the error
-            # else: keep raw string if extraction failed entirely
+                    tb_code = extracted  # keep for fix_testbench on next iteration
+
+            if tb_code is None:
+                result.error_messages.append("All TB generation attempts failed")
+                return result
 
         result.testbench_code = tb_code
 
@@ -853,107 +878,140 @@ class VerilogMaker:
         """Attempt to repair a failing simulation.
 
         Strategy:
-          1. Up to 2 attempts: ask ``DebugAgent`` to fix the *DUT* then
-             re-simulate.
-          2. If DUT fixes are exhausted (or the failure looks like a TB
-             issue), regenerate the testbench with ``TestbenchAgent`` and
-             re-simulate once.
+          - If the failure is a *compile error*, the DUT already passed
+            syntax — the problem is the testbench.  Skip DUT fixes and
+            go straight to TB regeneration (up to 3 attempts).
+          - If the failure is a *runtime assertion failure*, try up to
+            2 DUT fixes via DebugAgent, then fall back to TB
+            regeneration (up to 3 attempts).
 
         The result is updated in place and returned.
         """
         MAX_DUT_FIXES = 2
         dut_code = result.dut_code
 
-        for attempt in range(MAX_DUT_FIXES):
-            result.iterations += 1
+        # If the failure is a compile error, the DUT already passed syntax
+        # on its own — the problem is in the testbench, not the DUT.
+        # Skip DUT fix attempts and go straight to TB regeneration.
+        if result.compile_errors:
             logger.info(
-                f"_fix_simulation_failure: DUT fix attempt "
-                f"{attempt + 1}/{MAX_DUT_FIXES}"
+                "_fix_simulation_failure: compile error detected — "
+                "skipping DUT fixes, going to TB regeneration"
             )
-
-            error_context = (
-                f"COMPILE ERRORS:\n{result.compile_errors}\n\n"
-                f"ASSERTION FAILURES:\n"
-                + "\n".join(result.assertion_failures or ["(none — check sim output)"])
-                + f"\n\nSIM OUTPUT:\n{result.sim_output[:1000]}"
-            )
-
-            fixed_dut = self.debug.debug_failure(
-                dut_code=dut_code,
-                testbench_code=result.testbench_code,
-                failing_signal="unknown",
-            )
-            fixed_dut = self._extract_verilog_from_response(fixed_dut)
-
-            if not fixed_dut or not self._is_complete_module(fixed_dut):
-                logger.warning(
-                    f"DUT fix attempt {attempt + 1} returned no valid complete module; skipping"
+        else:
+            for attempt in range(MAX_DUT_FIXES):
+                result.iterations += 1
+                logger.info(
+                    f"_fix_simulation_failure: DUT fix attempt "
+                    f"{attempt + 1}/{MAX_DUT_FIXES}"
                 )
-                result.error_messages.append(
-                    f"DUT fix attempt {attempt + 1}: no valid module returned"
+
+                error_context = (
+                    f"COMPILE ERRORS:\n{result.compile_errors}\n\n"
+                    f"ASSERTION FAILURES:\n"
+                    + "\n".join(result.assertion_failures or ["(none — check sim output)"])
+                    + f"\n\nSIM OUTPUT:\n{result.sim_output[:1000]}"
                 )
-                continue
 
-            if fixed_dut.strip() == dut_code.strip():
-                logger.warning(f"DUT fix attempt {attempt + 1} returned unchanged code; skipping")
-                result.error_messages.append(
-                    f"DUT fix attempt {attempt + 1}: no change produced"
+                fixed_dut = self.debug.debug_failure(
+                    dut_code=dut_code,
+                    testbench_code=result.testbench_code,
+                    failing_signal="unknown",
                 )
-                continue
+                fixed_dut = self._extract_verilog_from_response(fixed_dut)
 
-            dut_code = fixed_dut
-            result.dut_code = fixed_dut
+                if not fixed_dut or not self._is_complete_module(fixed_dut):
+                    logger.warning(
+                        f"DUT fix attempt {attempt + 1} returned no valid complete module; skipping"
+                    )
+                    result.error_messages.append(
+                        f"DUT fix attempt {attempt + 1}: no valid module returned"
+                    )
+                    continue
 
-            result = self._run_simulation(result)
-            if result.passed:
-                logger.info(f"DUT fix attempt {attempt + 1} resolved the failure")
-                return result
+                if fixed_dut.strip() == dut_code.strip():
+                    logger.warning(f"DUT fix attempt {attempt + 1} returned unchanged code; skipping")
+                    result.error_messages.append(
+                        f"DUT fix attempt {attempt + 1}: no change produced"
+                    )
+                    continue
 
-            logger.warning(f"DUT fix attempt {attempt + 1} did not resolve the failure")
+                dut_code = fixed_dut
+                result.dut_code = fixed_dut
+
+                result = self._run_simulation(result)
+                if result.passed:
+                    logger.info(f"DUT fix attempt {attempt + 1} resolved the failure")
+                    return result
+
+                logger.warning(f"DUT fix attempt {attempt + 1} did not resolve the failure")
 
         # ── TB regeneration fallback ───────────────────────────────────────
-        result.iterations += 1
+        MAX_TB_FIXES = 3
         logger.info("_fix_simulation_failure: regenerating testbench…")
 
-        error_for_tb = (
+        current_tb = result.testbench_code
+        tb_err_info = (
             result.compile_errors or
             "\n".join(result.assertion_failures) or
             result.sim_output[:500]
         )
 
-        if result.compile_errors:
-            # Compilation errors → broken TB → use reflexion prompt
-            new_tb = self.testbench_agent.fix_testbench(
-                dut_code=result.dut_code,
-                testbench_code=result.testbench_code,
-                error_info=error_for_tb,
-                module_info=module_info,
-            )
-        else:
-            # Simulation assertion failures → regenerate fresh
-            new_tb = self.testbench_agent.generate_testbench(
-                dut_code=result.dut_code,
-                specification=specification,
-                module_info=module_info,
-            )
+        for tb_attempt in range(MAX_TB_FIXES):
+            result.iterations += 1
 
-        extracted_tb = self._extract_verilog_from_response(new_tb)
-        if extracted_tb and self._is_complete_module(extracted_tb):
-            tb_valid, tb_err = self._is_valid_tb(extracted_tb, result.dut_code)
-            if tb_valid:
-                result.testbench_code = extracted_tb
-            else:
-                logger.warning(
-                    f"Regenerated TB failed syntax check; keeping previous TB. "
-                    f"Errors: {tb_err[:300]}"
+            if tb_attempt == 0 and not result.compile_errors:
+                # First attempt with assertion failures → regenerate fresh
+                raw_tb = self.testbench_agent.generate_testbench(
+                    dut_code=result.dut_code,
+                    specification=specification,
+                    module_info=module_info,
                 )
-        else:
-            logger.warning("TB regeneration returned no valid Verilog; keeping previous TB")
+            else:
+                # Compile errors or subsequent attempts → fix existing TB
+                raw_tb = self.testbench_agent.fix_testbench(
+                    dut_code=result.dut_code,
+                    testbench_code=current_tb,
+                    error_info=tb_err_info,
+                    module_info=module_info,
+                )
 
-        result = self._run_simulation(result)
-        if result.passed:
-            logger.info("TB regeneration resolved the failure")
-        else:
-            logger.warning("TB regeneration did not resolve the failure")
+            extracted_tb = self._extract_verilog_from_response(raw_tb)
+            if not extracted_tb or not self._is_complete_module(extracted_tb):
+                logger.warning(
+                    f"TB fix attempt {tb_attempt + 1}/{MAX_TB_FIXES}: "
+                    f"no valid Verilog returned"
+                )
+                continue
 
+            tb_valid, tb_err = self._is_valid_tb(extracted_tb, result.dut_code)
+            if not tb_valid:
+                logger.warning(
+                    f"TB fix attempt {tb_attempt + 1}/{MAX_TB_FIXES} "
+                    f"failed syntax check: {tb_err[:200]}"
+                )
+                current_tb = extracted_tb  # keep for next fix attempt
+                tb_err_info = tb_err
+                continue
+
+            # TB passed syntax check — run simulation
+            result.testbench_code = extracted_tb
+            result = self._run_simulation(result)
+            if result.passed:
+                logger.info(
+                    f"TB fix attempt {tb_attempt + 1} resolved the failure"
+                )
+                return result
+            logger.warning(
+                f"TB fix attempt {tb_attempt + 1} compiled OK "
+                f"but simulation still failed"
+            )
+            current_tb = extracted_tb
+            tb_err_info = (
+                result.compile_errors or
+                "\n".join(result.assertion_failures) or
+                result.sim_output[:500]
+            )
+
+        logger.warning("All TB fix attempts exhausted")
         return result
