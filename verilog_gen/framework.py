@@ -604,6 +604,26 @@ class VerilogMaker:
 
         return None
 
+    @staticmethod
+    def _is_complete_module(code: str) -> bool:
+        """Return True if *code* looks like a complete Verilog module.
+
+        Rejects truncated extractions that ``_extract_verilog_from_response``
+        may produce from LLM prose containing stray ``module`` keywords.
+        """
+        if not code:
+            return False
+        stripped = code.strip()
+        # Must start with 'module' and end with 'endmodule'
+        if not re.match(r"module\s+\w+", stripped):
+            return False
+        if not stripped.rstrip(";").rstrip().endswith("endmodule"):
+            return False
+        # Must contain at least one port or assignment (not just a skeleton)
+        if len(stripped.splitlines()) < 3:
+            return False
+        return True
+
     def _debug(self, result: GenerationResult) -> GenerationResult:
         """Debug functional failures."""
         result.pipeline_stage = PipelineStage.DEBUG
@@ -811,7 +831,16 @@ class VerilogMaker:
             )
             fixed_dut = self._extract_verilog_from_response(fixed_dut)
 
-            if not fixed_dut or fixed_dut.strip() == dut_code.strip():
+            if not fixed_dut or not self._is_complete_module(fixed_dut):
+                logger.warning(
+                    f"DUT fix attempt {attempt + 1} returned no valid complete module; skipping"
+                )
+                result.error_messages.append(
+                    f"DUT fix attempt {attempt + 1}: no valid module returned"
+                )
+                continue
+
+            if fixed_dut.strip() == dut_code.strip():
                 logger.warning(f"DUT fix attempt {attempt + 1} returned unchanged code; skipping")
                 result.error_messages.append(
                     f"DUT fix attempt {attempt + 1}: no change produced"
@@ -855,7 +884,7 @@ class VerilogMaker:
             )
 
         extracted_tb = self._extract_verilog_from_response(new_tb)
-        if extracted_tb:
+        if extracted_tb and self._is_complete_module(extracted_tb):
             result.testbench_code = extracted_tb
         else:
             logger.warning("TB regeneration returned no valid Verilog; keeping previous TB")
