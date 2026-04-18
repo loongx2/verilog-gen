@@ -631,6 +631,43 @@ class VerilogMaker:
             return False
         return True
 
+    @staticmethod
+    def _is_valid_tb(tb_code: str, dut_code: str) -> tuple[bool, str]:
+        """Run iverilog -t null on DUT + TB together.
+
+        Returns (valid: bool, error_msg: str).  The DUT must be included so
+        that the module instantiation inside the TB resolves correctly.
+        """
+        import tempfile, subprocess, os
+        try:
+            with (
+                tempfile.NamedTemporaryFile(mode="w", suffix="_dut.v", delete=False) as dut_f,
+                tempfile.NamedTemporaryFile(mode="w", suffix="_tb.v",  delete=False) as tb_f,
+            ):
+                dut_f.write(dut_code)
+                tb_f.write(tb_code)
+                dut_path = dut_f.name
+                tb_path  = tb_f.name
+
+            result = subprocess.run(
+                ["iverilog", "-t", "null", dut_path, tb_path],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            return result.returncode == 0, result.stderr.strip()
+        except FileNotFoundError:
+            # iverilog not installed — skip check
+            return True, ""
+        except subprocess.TimeoutExpired:
+            return False, "iverilog syntax check timed out"
+        finally:
+            for p in (dut_path, tb_path):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
     def _debug(self, result: GenerationResult) -> GenerationResult:
         """Debug functional failures."""
         result.pipeline_stage = PipelineStage.DEBUG
@@ -760,7 +797,17 @@ class VerilogMaker:
                 specification=specification,
                 module_info=module_info,
             )
-            tb_code = self._extract_verilog_from_response(tb_code) or tb_code
+            extracted = self._extract_verilog_from_response(tb_code)
+            if extracted:
+                tb_valid, tb_err = self._is_valid_tb(extracted, dut_code)
+                if tb_valid:
+                    tb_code = extracted
+                else:
+                    logger.warning(
+                        f"Generated TB has syntax errors; using raw LLM output: {tb_err[:200]}"
+                    )
+                    tb_code = extracted  # still use it; _run_simulation will surface the error
+            # else: keep raw string if extraction failed entirely
 
         result.testbench_code = tb_code
 
@@ -892,7 +939,14 @@ class VerilogMaker:
 
         extracted_tb = self._extract_verilog_from_response(new_tb)
         if extracted_tb and self._is_complete_module(extracted_tb):
-            result.testbench_code = extracted_tb
+            tb_valid, tb_err = self._is_valid_tb(extracted_tb, result.dut_code)
+            if tb_valid:
+                result.testbench_code = extracted_tb
+            else:
+                logger.warning(
+                    f"Regenerated TB failed syntax check; keeping previous TB. "
+                    f"Errors: {tb_err[:300]}"
+                )
         else:
             logger.warning("TB regeneration returned no valid Verilog; keeping previous TB")
 
