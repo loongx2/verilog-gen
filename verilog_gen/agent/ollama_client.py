@@ -45,7 +45,7 @@ class OllamaClient:
         if not HAS_OLLAMA:
             raise ImportError("ollama package not installed. Run: pip install ollama")
         
-        self._client = ollama.Client(host=base_url)
+        self._client = ollama.Client(host=base_url, timeout=self.timeout)
 
     def generate(
         self,
@@ -104,7 +104,6 @@ class OllamaClient:
                 model=model_name,
                 messages=messages,
                 options=options,
-                timeout=self.timeout,
             )
             
             content = response["message"]["content"]
