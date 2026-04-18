@@ -18,7 +18,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 from verilog_gen.config.settings import Config, default_config
-from verilog_gen.framework import VerilogMaker, GenerationResult, PipelineStage
+from verilog_gen.framework import VerilogMaker, GenerationResult, SimulationResult, PipelineStage
 
 console = Console()
 
@@ -215,6 +215,84 @@ def check(model: str, backend: str):
 
 
 @cli.command()
+@click.argument("verilog_file", type=click.Path(exists=True))
+@click.option("--tb", "testbench_file", default=None, type=click.Path(exists=True),
+              help="Path to an existing testbench file")
+@click.option("--spec", "specification", default="",
+              help="Natural-language specification used when auto-generating a testbench")
+@click.option("--backend", "-b", default=None,
+              type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
+              help="LLM backend: gemini, ollama, or hybrid")
+@click.option("--model", "-m", default=None, help="Model name override")
+@click.option("--output-dir", "-o", default=None, help="Output directory")
+@click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
+def simulate(
+    verilog_file: str,
+    testbench_file: str,
+    specification: str,
+    backend: str,
+    model: str,
+    output_dir: str,
+    verbose: bool,
+):
+    """
+    Simulate a Verilog DUT, auto-generating a testbench if none is provided.
+
+    VERILOG_FILE is the path to the Verilog DUT source file.
+    Example: verilog-gen simulate counter.v --spec "4-bit up counter"
+    """
+    config = Config.from_env()
+    if backend:
+        config.backend = backend
+    if model:
+        config.model = model
+    if output_dir:
+        config.output_dir = output_dir
+
+    setup_logging(
+        log_level="DEBUG" if verbose else config.log_level,
+        log_file=config.log_file,
+    )
+
+    console.print(Panel(
+        f"[cyan]{Path(verilog_file).resolve()}[/cyan]",
+        title="Simulating Verilog DUT",
+        border_style="blue",
+    ))
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Initializing VerilogMaker...", total=None)
+
+        vm = VerilogMaker(
+            model=config.model,
+            backend=config.backend,
+            ollama_base_url=config.ollama_base_url,
+            ollama_model=config.ollama_model,
+            debug_model=config.debug_model,
+            output_dir=config.output_dir,
+            persist_kb=config.kb_persist,
+            kb_dir=config.kb_dir,
+            max_code_attempts=config.max_code_attempts,
+            max_debug_iterations=config.max_debug_iterations,
+            temperature=config.temperature,
+        )
+
+        progress.update(task, description="Running simulation...")
+
+        result = vm.simulate(
+            verilog_file=verilog_file,
+            testbench_file=testbench_file,
+            specification=specification,
+        )
+
+    _display_simulation_result(result, verbose)
+
+
+@cli.command()
 def list_tools():
     """List available tools in the framework."""
     from verilog_gen.agent.react_engine import ToolRegistry
@@ -273,6 +351,43 @@ def knowledge_stats():
         title="Knowledge Base Statistics",
         border_style="green"
     ))
+
+
+def _display_simulation_result(result: SimulationResult, verbose: bool = False):
+    """Display simulation result to console."""
+    if result.passed:
+        console.print(Panel(
+            "[green]All assertions passed[/green]",
+            title="[green]✓ PASS[/green]",
+            border_style="green",
+        ))
+    else:
+        body_lines = []
+        if result.compile_errors:
+            body_lines.append(
+                f"[red]Compile errors:[/red]\n{result.compile_errors[:500]}"
+            )
+        if result.assertion_failures:
+            body_lines.append("[red]Assertion failures:[/red]")
+            for af in result.assertion_failures[:10]:
+                body_lines.append(f"  • {af}")
+        if not body_lines and result.error_messages:
+            for msg in result.error_messages[:3]:
+                body_lines.append(msg[:300])
+        console.print(Panel(
+            "\n".join(body_lines) if body_lines else "(no details)",
+            title="[red]✗ FAIL[/red]",
+            border_style="red",
+        ))
+
+    console.print(f"  Iterations:  {result.iterations}")
+    if result.vcd_file:
+        console.print(f"  VCD file:    [bold]{result.vcd_file}[/bold]")
+
+    if verbose:
+        console.print("\n[bold]Simulation Metadata:[/bold]")
+        for key, value in result.to_dict().items():
+            console.print(f"  {key}: {value}")
 
 
 def _display_result(result: GenerationResult, verbose: bool = False):
