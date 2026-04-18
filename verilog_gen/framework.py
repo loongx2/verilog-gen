@@ -809,7 +809,7 @@ class VerilogMaker:
                 testbench_code=result.testbench_code,
                 failing_signal="unknown",
             )
-            fixed_dut = self._extract_verilog_from_response(fixed_dut) or fixed_dut
+            fixed_dut = self._extract_verilog_from_response(fixed_dut)
 
             if not fixed_dut or fixed_dut.strip() == dut_code.strip():
                 logger.warning(f"DUT fix attempt {attempt + 1} returned unchanged code; skipping")
@@ -854,8 +854,11 @@ class VerilogMaker:
                 module_info=module_info,
             )
 
-        new_tb = self._extract_verilog_from_response(new_tb) or new_tb
-        result.testbench_code = new_tb
+        extracted_tb = self._extract_verilog_from_response(new_tb)
+        if extracted_tb:
+            result.testbench_code = extracted_tb
+        else:
+            logger.warning("TB regeneration returned no valid Verilog; keeping previous TB")
 
         result = self._run_simulation(result)
         if result.passed:

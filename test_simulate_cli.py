@@ -378,7 +378,8 @@ class TestLiveSimulateCli:
         runner = CliRunner()
         result = runner.invoke(
             cli,
-            ["simulate", str(dut_path), "--spec", "4-bit up counter", "--backend", "ollama"],
+            ["simulate", str(dut_path), "--spec", "4-bit up counter",
+             "--backend", "ollama", "--model", "qwen3.5:9b"],
         )
         assert result.exit_code == 0, result.output
         assert "PASS" in result.output or "FAIL" in result.output  # at minimum ran

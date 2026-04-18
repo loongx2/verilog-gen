@@ -246,6 +246,8 @@ def simulate(
         config.backend = backend
     if model:
         config.model = model
+    elif config.backend == "ollama" and not model:
+        config.model = "qwen3.5:9b"
     if output_dir:
         config.output_dir = output_dir
 

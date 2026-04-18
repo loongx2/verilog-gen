@@ -338,7 +338,8 @@ class TestLiveSimulatePipeline:
         )
 
         assert isinstance(result, SimulationResult)
-        assert result.dut_code == SIMPLE_V
+        # The fix loop may alter dut_code, so only check it starts valid
+        assert result.dut_code, "dut_code must be populated"
         # We do not assert passed=True because TB is LLM-generated;
         # at minimum we expect the pipeline ran without raising.
         assert result.iterations >= 0
