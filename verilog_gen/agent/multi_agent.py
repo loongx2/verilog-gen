@@ -298,7 +298,10 @@ class DebugAgent(BaseReActAgent):
 
         FAILING SIGNAL: {failing_signal}
 
-        Run simulation, trace the failure, and propose a fix.
+        Run simulation, trace the failure, then output the COMPLETE corrected
+        Verilog module (from `module` to `endmodule`) inside a ```verilog ... ```
+        code fence as your Final Answer. Do NOT output only explanations — the
+        Final Answer MUST contain the corrected module.
         """
 
         self.run(task)

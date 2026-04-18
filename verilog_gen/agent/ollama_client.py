@@ -104,6 +104,7 @@ class OllamaClient:
                 model=model_name,
                 messages=messages,
                 options=options,
+                timeout=self.timeout,
             )
             
             content = response["message"]["content"]

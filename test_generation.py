@@ -33,7 +33,7 @@ from typing import Optional
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from verilog_gen.framework import VerilogMaker, GenerationResult
+from verilog_gen.framework import VerilogMaker, GenerationResult, SimulationResult
 from verilog_gen.tools.verilog_tools import VerilogSyntaxChecker
 from verilog_gen.tools.verilog_checker_py import VerilogSyntaxCheckerPy
 
@@ -51,8 +51,9 @@ logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
 logging.getLogger("accelerate").setLevel(logging.WARNING)
 logging.getLogger("faiss").setLevel(logging.WARNING)
 
-# ── Timeout for each generation (30 minutes) ─────────────────────────────────
-GENERATION_TIMEOUT = 1800  # seconds
+# ── Timeouts ─────────────────────────────────────────────────────────────────
+GENERATION_TIMEOUT = 1800   # seconds per generate() call
+SIMULATION_TIMEOUT = 1800   # seconds per simulate() call
 
 
 def _status(msg: str):
@@ -122,16 +123,24 @@ TEST_SPECS = [
 
 @dataclass
 class TestResult:
-    """Result of a single generation test."""
+    """Result of a single generation + simulation test."""
     name: str
     spec: str
-    success: bool = False
+    success: bool = False          # syntax_pass AND simulate_pass (or syntax_pass if skipped)
     syntax_pass: bool = False
+    simulate_pass: bool = False
+    simulate_skipped: bool = False
+    compile_success: bool = False
     verilog: str = ""
+    testbench_code: str = ""
     output_file: str = ""
     error: str = ""
     elapsed: float = 0.0
-    iterations: int = 0
+    gen_elapsed: float = 0.0
+    sim_elapsed: float = 0.0
+    iterations: int = 0            # generation iterations
+    sim_iterations: int = 0        # simulation fix iterations
+    sim_errors: list = field(default_factory=list)
 
 
 class VerilogValidator:
@@ -201,19 +210,52 @@ def _generate_with_timeout(vm: VerilogMaker, specification: str, timeout: int) -
     return result_container["result"]
 
 
+def _simulate_with_timeout(
+    vm: VerilogMaker,
+    verilog_file: str,
+    specification: str,
+    timeout: int,
+) -> SimulationResult:
+    """Run vm.simulate() with a hard timeout using threading."""
+    result_container = {"result": None, "error": None}
+
+    def _run():
+        try:
+            result_container["result"] = vm.simulate(
+                verilog_file=verilog_file,
+                specification=specification,
+            )
+        except Exception as e:
+            result_container["error"] = e
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(timeout=timeout)
+
+    if thread.is_alive():
+        raise TimeoutError(f"Simulation exceeded {timeout}s timeout")
+
+    if result_container["error"]:
+        raise result_container["error"]
+
+    return result_container["result"]
+
+
 def generate_and_validate(
     specification: str,
-    model: str = "gemini-2.5-flash",
-    backend: str = "gemini",
+    model: str = "qwen3.5:9b",
+    backend: str = "hybrid",
     ollama_base_url: str = "http://localhost:11434",
     ollama_model: str = "qwen3.5:9b",
     debug_model: str = "gemini-2.5-flash",
     output_dir: str = "output/test_generation",
     max_attempts: int = 5,
     timeout: int = GENERATION_TIMEOUT,
+    sim_timeout: int = SIMULATION_TIMEOUT,
+    skip_simulate: bool = False,
 ) -> TestResult:
     """
-    Run the generation pipeline and validate output.
+    Run the full generation + simulation pipeline for one specification.
 
     Args:
         specification: Natural language description
@@ -224,7 +266,9 @@ def generate_and_validate(
         debug_model: Gemini model for hybrid debug/reflexion
         output_dir: Where to save output
         max_attempts: Max code generation attempts
-        timeout: Max seconds before killing the generation
+        timeout: Max seconds for the generate() call
+        sim_timeout: Max seconds for the simulate() call
+        skip_simulate: If True, stop after syntax check (no simulation)
 
     Returns:
         TestResult with pass/fail and diagnostics
@@ -265,10 +309,11 @@ def generate_and_validate(
             result.elapsed = time.time() - start_time
             return result
 
-        # Run generation with timeout
+        # ── Step 1: Generate ──────────────────────────────────────────────────
         _status(f"Generating Verilog (timeout: {_timer_str(timeout)})...")
+        gen_start = time.time()
         gen_result: GenerationResult = _generate_with_timeout(vm, specification, timeout)
-        result.elapsed = time.time() - start_time
+        result.gen_elapsed = time.time() - gen_start
         result.iterations = gen_result.iterations
         result.output_file = gen_result.output_file
         result.verilog = gen_result.verilog_code
@@ -276,21 +321,64 @@ def generate_and_validate(
         if not gen_result.verilog_code:
             result.error = "No Verilog code generated"
             result.success = False
+            result.elapsed = time.time() - start_time
             return result
 
-        # Validate syntax
+        # ── Step 2: Syntax check ─────────────────────────────────────────────
         _status("Validating syntax...")
         validator = VerilogValidator()
         validation = validator.validate(gen_result.verilog_code)
         result.syntax_pass = validation["py_pass"]
-        result.success = result.syntax_pass
 
-        if not result.success:
+        if not result.syntax_pass:
             result.error = "; ".join(validation["errors"])
+            result.success = False
+            result.elapsed = time.time() - start_time
+            _status(f"Syntax FAIL: {test_name} — skipping simulation")
+            return result
+
+        # ── Step 3: Simulate ──────────────────────────────────────────────────
+        if skip_simulate:
+            result.simulate_skipped = True
+            result.success = result.syntax_pass
+            result.elapsed = time.time() - start_time
+            _status(f"Done (syntax only): {test_name} - {'PASS' if result.success else 'FAIL'} ({_timer_str(result.elapsed)})")
+            return result
+
+        if not gen_result.output_file:
+            result.error = "generate() did not save output file; cannot simulate"
+            result.success = False
+            result.elapsed = time.time() - start_time
+            return result
+
+        _status(f"Simulating (timeout: {_timer_str(sim_timeout)})...")
+        sim_start = time.time()
+        sim_result: SimulationResult = _simulate_with_timeout(
+            vm, gen_result.output_file, specification, sim_timeout
+        )
+        result.sim_elapsed = time.time() - sim_start
+        result.simulate_pass = sim_result.passed
+        result.compile_success = sim_result.compile_success
+        result.sim_iterations = sim_result.iterations
+        result.sim_errors = sim_result.error_messages
+        result.testbench_code = sim_result.testbench_code
+
+        if not result.simulate_pass and not result.error:
+            fail_details = (
+                sim_result.compile_errors
+                or "; ".join(sim_result.assertion_failures)
+                or sim_result.sim_output[:200]
+                or "simulation did not pass"
+            )
+            result.error = f"Simulate: {fail_details}"
+
+        result.success = result.syntax_pass and result.simulate_pass
+        result.elapsed = time.time() - start_time
 
         _status(
             f"Done: {test_name} - {'PASS' if result.success else 'FAIL'} "
-            f"({_timer_str(result.elapsed)}, syntax={'PASS' if result.syntax_pass else 'FAIL'})"
+            f"({_timer_str(result.elapsed)}, "
+            f"syntax=PASS, simulate={'PASS' if result.simulate_pass else 'FAIL'})"
         )
 
     except TimeoutError as e:
@@ -303,24 +391,44 @@ def generate_and_validate(
         result.elapsed = time.time() - start_time
         _status(f"EXCEPTION: {test_name} - {e}")
 
+    if not result.elapsed:
+        result.elapsed = time.time() - start_time
     return result
 
 
-def run_single_test(spec_text: str, verbose: bool = False, model: str = "gemini-2.5-flash",
-                    backend: str = "gemini", ollama_base_url: str = "http://localhost:11434",
-                    ollama_model: str = "qwen3.5:9b", debug_model: str = "gemini-2.5-flash") -> TestResult:
+def run_single_test(
+    spec_text: str,
+    verbose: bool = False,
+    model: str = "qwen3.5:9b",
+    backend: str = "hybrid",
+    ollama_base_url: str = "http://localhost:11434",
+    ollama_model: str = "qwen3.5:9b",
+    debug_model: str = "gemini-2.5-flash",
+    skip_simulate: bool = False,
+) -> TestResult:
     """Run a single test with the given specification text."""
-    result = generate_and_validate(spec_text, model=model, backend=backend,
-                                   ollama_base_url=ollama_base_url,
-                                   ollama_model=ollama_model, debug_model=debug_model)
-
+    result = generate_and_validate(
+        spec_text,
+        model=model,
+        backend=backend,
+        ollama_base_url=ollama_base_url,
+        ollama_model=ollama_model,
+        debug_model=debug_model,
+        skip_simulate=skip_simulate,
+    )
     _print_result(result, verbose)
     return result
 
 
-def run_all_tests(verbose: bool = False, model: str = "gemini-2.5-flash",
-                  backend: str = "gemini", ollama_base_url: str = "http://localhost:11434",
-                  ollama_model: str = "qwen3.5:9b", debug_model: str = "gemini-2.5-flash") -> list[TestResult]:
+def run_all_tests(
+    verbose: bool = False,
+    model: str = "qwen3.5:9b",
+    backend: str = "hybrid",
+    ollama_base_url: str = "http://localhost:11434",
+    ollama_model: str = "qwen3.5:9b",
+    debug_model: str = "gemini-2.5-flash",
+    skip_simulate: bool = False,
+) -> list[TestResult]:
     """Run all predefined test specifications with live progress."""
     results = []
     total_start = time.time()
@@ -330,32 +438,38 @@ def run_all_tests(verbose: bool = False, model: str = "gemini-2.5-flash",
         mode_str = f"hybrid (ollama/{ollama_model} + gemini/{debug_model})"
     else:
         mode_str = f"backend={backend}, model={model}"
+    sim_label = " [syntax only]" if skip_simulate else " [generate + simulate]"
     print(f"\n{'='*70}")
-    print(f"Running {total} tests ({mode_str})")
+    print(f"Running {total} tests ({mode_str}){sim_label}")
     print(f"{'='*70}")
 
     for i, spec in enumerate(TEST_SPECS, 1):
-        # Print live progress header
         print(f"\n[{i}/{total}] {spec['name']}", flush=True)
         print(f"  Spec: {spec['spec'][:100]}...", flush=True)
 
-        result = generate_and_validate(spec["spec"], model=model, backend=backend,
-                                       ollama_base_url=ollama_base_url,
-                                       ollama_model=ollama_model, debug_model=debug_model)
+        result = generate_and_validate(
+            spec["spec"],
+            model=model,
+            backend=backend,
+            ollama_base_url=ollama_base_url,
+            ollama_model=ollama_model,
+            debug_model=debug_model,
+            skip_simulate=skip_simulate,
+        )
         results.append(result)
 
-        # Print inline result immediately
         status = "PASS" if result.success else "FAIL"
         elapsed_str = _timer_str(result.elapsed)
-        print(f"  [{status}] {spec['name']} ({elapsed_str})")
+        sim_str = (
+            " sim=SKIPPED" if result.simulate_skipped
+            else f" sim={'PASS' if result.simulate_pass else 'FAIL'}"
+        )
+        print(f"  [{status}] {spec['name']} ({elapsed_str}){sim_str}")
         if result.error:
             print(f"  Error: {result.error[:150]}")
 
-    # Print summary
     total_elapsed = time.time() - total_start
     _print_summary(results, total_elapsed)
-
-    # Return results
     return results
 
 
@@ -363,20 +477,32 @@ def _print_result(result: TestResult, verbose: bool = False):
     """Print result of a single test."""
     status = "PASS" if result.success else "FAIL"
     print(f"\n{'='*70}")
-    print(f"Test: {result.name}")
-    print(f"Spec: {result.spec}")
-    print(f"Status: {status}")
-    print(f"Time: {result.elapsed:.0f}s")
-    print(f"Syntax: {'PASS' if result.syntax_pass else 'FAIL'}")
+    print(f"Test:     {result.name}")
+    print(f"Spec:     {result.spec[:120]}")
+    print(f"Status:   {status}")
+    print(f"Time:     {result.elapsed:.0f}s  (gen={result.gen_elapsed:.0f}s, sim={result.sim_elapsed:.0f}s)")
+    print(f"Syntax:   {'PASS' if result.syntax_pass else 'FAIL'}")
+    if result.simulate_skipped:
+        print(f"Simulate: SKIPPED")
+    else:
+        print(f"Simulate: {'PASS' if result.simulate_pass else 'FAIL'}  "
+              f"(compile={'PASS' if result.compile_success else 'FAIL'}, "
+              f"fix_iters={result.sim_iterations})")
     if result.error:
-        print(f"Error: {result.error[:200]}")
+        print(f"Error:    {result.error[:300]}")
     if result.output_file:
-        print(f"Output: {result.output_file}")
+        print(f"DUT:      {result.output_file}")
 
     if verbose and result.verilog:
         print(f"\nGenerated Verilog ({len(result.verilog)} chars):")
         print("-" * 70)
         print(result.verilog)
+        print("-" * 70)
+
+    if verbose and result.testbench_code:
+        print(f"\nGenerated Testbench ({len(result.testbench_code)} chars):")
+        print("-" * 70)
+        print(result.testbench_code)
         print("-" * 70)
 
 
@@ -386,57 +512,86 @@ def _print_summary(results: list[TestResult], total_elapsed: float = 0):
     print("SUMMARY")
     print(f"{'='*70}")
 
+    total = len(results)
     passed = sum(1 for r in results if r.success)
-    failed = sum(1 for r in results if not r.success)
+    failed = total - passed
+    syntax_passed = sum(1 for r in results if r.syntax_pass)
+    sim_ran = [r for r in results if not r.simulate_skipped]
+    sim_passed = sum(1 for r in sim_ran if r.simulate_pass)
 
-    print(f"Total: {len(results)}")
-    print(f"Passed: {passed}")
-    print(f"Failed: {failed}")
+    print(f"Total:          {total}")
+    print(f"Passed (full):  {passed}/{total}")
+    print(f"Syntax pass:    {syntax_passed}/{total}")
+    if sim_ran:
+        print(f"Simulate pass:  {sim_passed}/{len(sim_ran)}")
+    else:
+        print(f"Simulate pass:  N/A (skipped)")
 
     if failed > 0:
         print(f"\nFailed tests:")
         for r in results:
             if not r.success:
-                print(f"  - {r.name}: {r.error[:100]}")
+                stage = "syntax" if not r.syntax_pass else ("sim" if not r.simulate_pass else "?")
+                print(f"  - [{stage}] {r.name}: {r.error[:100]}")
 
     if total_elapsed > 0:
         print(f"\nTotal time: {_timer_str(total_elapsed)}")
 
-    # Per-test details
     print(f"\nDetails:")
     for r in results:
         status = "PASS" if r.success else "FAIL"
-        print(f"  [{status}] {r.name} ({_timer_str(r.elapsed)})")
+        sim_col = "skip" if r.simulate_skipped else ("sim=PASS" if r.simulate_pass else "sim=FAIL")
+        print(f"  [{status}] {r.name} ({_timer_str(r.elapsed)}) syntax={'PASS' if r.syntax_pass else 'FAIL'} {sim_col}")
 
 
 def save_report(results: list[TestResult], output_path: str = "test_report.txt"):
     """Save test report to file."""
     with open(output_path, "w") as f:
-        f.write("VerilogMaker Generation Test Report\n")
+        f.write("VerilogMaker Generation + Simulation Test Report\n")
         f.write("=" * 60 + "\n\n")
 
         for r in results:
-            f.write(f"Test: {r.name}\n")
-            f.write(f"Spec: {r.spec}\n")
-            f.write(f"Status: {'PASS' if r.success else 'FAIL'}\n")
-            f.write(f"Time: {r.elapsed:.0f}s\n")
-            f.write(f"Syntax: {'PASS' if r.syntax_pass else 'FAIL'}\n")
+            f.write(f"Test:             {r.name}\n")
+            f.write(f"Spec:             {r.spec}\n")
+            f.write(f"Status:           {'PASS' if r.success else 'FAIL'}\n")
+            f.write(f"Time total:       {r.elapsed:.0f}s  (gen={r.gen_elapsed:.0f}s, sim={r.sim_elapsed:.0f}s)\n")
+            f.write(f"Gen iterations:   {r.iterations}\n")
+            f.write(f"Syntax:           {'PASS' if r.syntax_pass else 'FAIL'}\n")
+            if r.simulate_skipped:
+                f.write(f"Simulate:         SKIPPED\n")
+            else:
+                f.write(f"Simulate:         {'PASS' if r.simulate_pass else 'FAIL'}\n")
+                f.write(f"Compile:          {'PASS' if r.compile_success else 'FAIL'}\n")
+                f.write(f"Sim fix iters:    {r.sim_iterations}\n")
+                if r.sim_errors:
+                    f.write(f"Sim errors:       {'; '.join(r.sim_errors[:3])}\n")
             if r.error:
-                f.write(f"Error: {r.error}\n")
+                f.write(f"Error:            {r.error}\n")
             if r.output_file:
-                f.write(f"Output: {r.output_file}\n")
+                f.write(f"DUT file:         {r.output_file}\n")
             f.write("\n")
 
-            # Include generated code if available
             if r.verilog:
                 f.write("Generated Verilog:\n")
                 f.write("-" * 40 + "\n")
                 f.write(r.verilog)
                 f.write("\n" + "-" * 40 + "\n\n")
 
-        # Summary
+            if r.testbench_code:
+                f.write("Generated Testbench:\n")
+                f.write("-" * 40 + "\n")
+                f.write(r.testbench_code)
+                f.write("\n" + "-" * 40 + "\n\n")
+
         passed = sum(1 for r in results if r.success)
-        f.write(f"\nSummary: {passed}/{len(results)} passed\n")
+        syntax_passed = sum(1 for r in results if r.syntax_pass)
+        sim_ran = [r for r in results if not r.simulate_skipped]
+        sim_passed = sum(1 for r in sim_ran if r.simulate_pass)
+        f.write(f"\nSummary: {passed}/{len(results)} passed")
+        f.write(f" | syntax: {syntax_passed}/{len(results)}")
+        if sim_ran:
+            f.write(f" | simulate: {sim_passed}/{len(sim_ran)}")
+        f.write("\n")
 
 
 def main():
@@ -462,9 +617,9 @@ def main():
         "--backend",
         "-b",
         type=str,
-        default=os.getenv("VERILOG_BACKEND", "gemini"),
+        default=os.getenv("VERILOG_BACKEND", "hybrid"),
         choices=["gemini", "ollama", "hybrid"],
-        help="LLM backend: gemini, ollama, or hybrid (local generate + online debug). Default: gemini",
+        help="LLM backend: gemini, ollama, or hybrid (local generate + online debug). Default: hybrid",
     )
     parser.add_argument(
         "--model",
@@ -493,6 +648,11 @@ def main():
         help="Gemini model for hybrid debug/reflexion (default: gemini-2.5-flash)",
     )
     parser.add_argument(
+        "--skip-simulate",
+        action="store_true",
+        help="Skip simulation step — validate syntax only (faster)",
+    )
+    parser.add_argument(
         "--report",
         type=str,
         default="test_report.txt",
@@ -517,16 +677,26 @@ def main():
 
     # Run tests
     if args.spec:
-        results = [run_single_test(args.spec, verbose=args.verbose,
-                                   model=model, backend=args.backend,
-                                   ollama_base_url=args.ollama_url,
-                                   ollama_model=args.ollama_model,
-                                   debug_model=args.debug_model)]
+        results = [run_single_test(
+            args.spec,
+            verbose=args.verbose,
+            model=model,
+            backend=args.backend,
+            ollama_base_url=args.ollama_url,
+            ollama_model=args.ollama_model,
+            debug_model=args.debug_model,
+            skip_simulate=args.skip_simulate,
+        )]
     else:
-        results = run_all_tests(verbose=args.verbose, model=model,
-                                backend=args.backend, ollama_base_url=args.ollama_url,
-                                ollama_model=args.ollama_model,
-                                debug_model=args.debug_model)
+        results = run_all_tests(
+            verbose=args.verbose,
+            model=model,
+            backend=args.backend,
+            ollama_base_url=args.ollama_url,
+            ollama_model=args.ollama_model,
+            debug_model=args.debug_model,
+            skip_simulate=args.skip_simulate,
+        )
 
     # Save report
     save_report(results, args.report)

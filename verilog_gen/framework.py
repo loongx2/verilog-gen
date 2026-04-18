@@ -248,12 +248,16 @@ class VerilogMaker:
         )
         self.quick_fixer = VerilogQuickFixer()
 
-        # TestbenchAgent uses the same client/model as the coder (local Ollama
-        # in hybrid mode) — TB generation is fast and does not need Gemini.
+        # TestbenchAgent: in hybrid mode use the fast Gemini debugger_client so
+        # that testbench generation takes seconds rather than 10-15 min with Ollama.
+        # In pure-ollama or pure-gemini mode both clients are the same, so this
+        # has no effect outside of hybrid.
+        tb_client = debugger_client if backend == "hybrid" else coder_client
+        tb_model  = debugger_model  if backend == "hybrid" else coder_model
         self.testbench_agent = TestbenchAgent(
-            llm_client=coder_client,
+            llm_client=tb_client,
             tool_registry=self.tool_registry,
-            model=coder_model,
+            model=tb_model,
         )
 
         # Keep a direct simulator reference for the simulate() pipeline.
