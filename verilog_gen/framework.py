@@ -256,8 +256,11 @@ class VerilogMaker:
             model=coder_model,
         )
 
-        # Keep a direct simulator reference for the simulate() pipeline
-        self.simulator = VerilogSimulator()
+        # Keep a direct simulator reference for the simulate() pipeline.
+        # Use the repo-level vcd/ directory so waveforms survive the run.
+        _vcd_dir = Path(__file__).resolve().parent.parent / "vcd"
+        _vcd_dir.mkdir(parents=True, exist_ok=True)
+        self.simulator = VerilogSimulator(work_dir=str(_vcd_dir))
 
         logger.info(f"VerilogMaker initialized with backend={backend}, model={model}")
 

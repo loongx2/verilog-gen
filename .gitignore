@@ -7,4 +7,5 @@ __pycache__/
 .qwen/
 *.txt
 output/
+vcd/*.vcd
 
