@@ -87,6 +87,31 @@ class GeminiClient:
                 contents=prompt,
                 config=config,
             )
+
+            # Detect output truncation and auto-retry with doubled token limit
+            if (
+                response.candidates
+                and response.candidates[0].finish_reason
+            ):
+                from google.genai import types as _t
+                reason = response.candidates[0].finish_reason
+                if reason == _t.FinishReason.MAX_TOKENS and tokens < 16384:
+                    new_tokens = min(tokens * 2, 16384)
+                    logger.warning(
+                        "Gemini output truncated (MAX_TOKENS at %d) — "
+                        "retrying with %d", tokens, new_tokens,
+                    )
+                    config2 = types.GenerateContentConfig(
+                        temperature=temp,
+                        max_output_tokens=new_tokens,
+                        system_instruction=system,
+                    )
+                    response = self._client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=config2,
+                    )
+
             content = response.text
             logger.debug(f"LLM response ({len(content)} chars): {content[:200]}...")
             return content

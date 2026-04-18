@@ -783,6 +783,7 @@ class VerilogMaker:
             logger.warning(f"parse_module failed: {exc}; proceeding without interface info")
 
         # ── 3. Obtain testbench ───────────────────────────────────────────
+        tb_is_valid = True  # assume user-provided TBs are valid
         if testbench_file is not None:
             try:
                 tb_code = Path(testbench_file).read_text()
@@ -794,6 +795,7 @@ class VerilogMaker:
             logger.info("No testbench provided — generating via TestbenchAgent…")
             MAX_TB_ATTEMPTS = 3
             tb_code = None
+            tb_is_valid = False
 
             for tb_attempt in range(MAX_TB_ATTEMPTS):
                 if tb_attempt == 0:
@@ -822,6 +824,7 @@ class VerilogMaker:
                 tb_valid, tb_err = self._is_valid_tb(extracted, dut_code)
                 if tb_valid:
                     tb_code = extracted
+                    tb_is_valid = True
                     logger.info(f"TB generation succeeded on attempt {tb_attempt + 1}")
                     break
                 else:
@@ -842,7 +845,8 @@ class VerilogMaker:
         # ── 5. Fix loop if needed ─────────────────────────────────────────
         if not result.passed:
             result = self._fix_simulation_failure(
-                result, module_info=module_info, specification=specification
+                result, module_info=module_info, specification=specification,
+                tb_was_invalid=not tb_is_valid,
             )
 
         logger.info(
@@ -874,13 +878,15 @@ class VerilogMaker:
         result: "SimulationResult",
         module_info: Optional[ModuleInterface],
         specification: str,
+        tb_was_invalid: bool = False,
     ) -> "SimulationResult":
         """Attempt to repair a failing simulation.
 
         Strategy:
-          - If the failure is a *compile error*, the DUT already passed
-            syntax — the problem is the testbench.  Skip DUT fixes and
-            go straight to TB regeneration (up to 3 attempts).
+          - If the failure is a *compile error* or the initial TB was
+            known-invalid, the DUT already passed syntax — the problem
+            is the testbench.  Skip DUT fixes and go straight to TB
+            regeneration (up to 3 attempts).
           - If the failure is a *runtime assertion failure*, try up to
             2 DUT fixes via DebugAgent, then fall back to TB
             regeneration (up to 3 attempts).
@@ -893,10 +899,12 @@ class VerilogMaker:
         # If the failure is a compile error, the DUT already passed syntax
         # on its own — the problem is in the testbench, not the DUT.
         # Skip DUT fix attempts and go straight to TB regeneration.
-        if result.compile_errors:
+        if result.compile_errors or tb_was_invalid:
             logger.info(
-                "_fix_simulation_failure: compile error detected — "
-                "skipping DUT fixes, going to TB regeneration"
+                "_fix_simulation_failure: %s — "
+                "skipping DUT fixes, going to TB regeneration",
+                "initial TB was invalid" if tb_was_invalid
+                else "compile error detected",
             )
         else:
             for attempt in range(MAX_DUT_FIXES):
