@@ -31,7 +31,7 @@ class GeminiClient:
         api_key: Optional[str] = None,
         default_model: str = "gemini-2.5-flash",
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
         thinking_budget: int = 1024,
     ):
         if not HAS_GENAI:

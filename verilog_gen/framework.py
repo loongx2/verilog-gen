@@ -1024,6 +1024,7 @@ class VerilogMaker:
         """
         MAX_DUT_FIXES = 2
         dut_code = result.dut_code
+        original_dut_code = dut_code  # save for rollback if all fixes fail
 
         # Determine DUT fix budget:
         # - Compile error or invalid TB → TB is broken, 0 DUT fixes
@@ -1100,6 +1101,16 @@ class VerilogMaker:
                     return result
 
                 logger.warning(f"DUT fix attempt {attempt + 1} did not resolve the failure")
+
+        # Rollback to original DUT if fixes made things worse (e.g. introduced
+        # compile errors that weren't there before).
+        if dut_code != original_dut_code:
+            logger.info(
+                "_fix_simulation_failure: rolling back DUT to original "
+                "(fix attempts did not help)"
+            )
+            dut_code = original_dut_code
+            result.dut_code = original_dut_code
 
         # ── TB regeneration fallback ───────────────────────────────────────
         MAX_TB_FIXES = 6
