@@ -275,7 +275,7 @@ class DebugAgent(BaseReActAgent):
             tool_name=tool_name
         )
 
-    def debug_failure(self, dut_code: str, testbench_code: str, failing_signal: str = "unknown", max_iterations: int = 5) -> str:
+    def debug_failure(self, dut_code: str, testbench_code: str, failing_signal: str = "unknown", max_iterations: int = 5, error_context: str = "") -> str:
         """
         Debug a functional failure iteratively.
 
@@ -284,9 +284,16 @@ class DebugAgent(BaseReActAgent):
             testbench_code: Testbench code
             failing_signal: Known failing signal (if available)
             max_iterations: Maximum debug iterations
+            error_context: Compile/assertion/sim output context
 
         Returns:
             Debug result
+        """
+        error_block = ""
+        if error_context:
+            error_block = f"""
+        SIMULATION ERRORS:
+        {error_context}
         """
         task = f"""
         Debug the following functional failure:
@@ -298,7 +305,7 @@ class DebugAgent(BaseReActAgent):
         {testbench_code}
 
         FAILING SIGNAL: {failing_signal}
-
+        {error_block}
         Run simulation, trace the failure, then output the COMPLETE corrected
         Verilog module (from `module` to `endmodule`) inside a ```verilog ... ```
         code fence as your Final Answer. Do NOT output only explanations — the

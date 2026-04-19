@@ -443,16 +443,16 @@ class TestFixSimulationFailure:
         r = maker._fix_simulation_failure(r, module_info=None, specification="")
         assert maker.debug.debug_failure.call_count >= 1
 
-    def test_one_dut_fix_attempted_before_tb_regen(self):
-        """compile_success=True + assertion failures → exactly 1 DUT fix attempted."""
+    def test_dut_fixes_attempted_before_tb_regen(self):
+        """compile_success=True + assertion failures → DUT fixes attempted (up to MAX_DUT_FIXES)."""
         maker, mock_sim, mock_tb = _make_mock_maker()
         mock_sim.execute.return_value = _make_fail_obs()
         r = maker._fix_simulation_failure(
             self._failing_result(), module_info=None, specification=""
         )
-        # 1 DUT fix attempt (debug returns "" → no valid module → guard skips),
+        # DUT fix attempts (debug returns "" → no valid module → guard skips),
         # then TB regen takes over.
-        assert maker.debug.debug_failure.call_count == 1
+        assert maker.debug.debug_failure.call_count == 2  # MAX_DUT_FIXES
 
     def test_passes_after_first_dut_fix(self):
         maker, mock_sim, mock_tb = _make_mock_maker()

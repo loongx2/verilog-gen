@@ -1042,8 +1042,8 @@ class VerilogMaker:
             dut_fix_budget = MAX_DUT_FIXES
             reason = f"simulation timed out — trying up to {MAX_DUT_FIXES} DUT fix(es)"
         else:
-            dut_fix_budget = 1
-            reason = "assertion failures — trying 1 DUT fix before TB regen"
+            dut_fix_budget = MAX_DUT_FIXES
+            reason = f"assertion failures — trying up to {MAX_DUT_FIXES} DUT fix(es) before TB regen"
 
         if dut_fix_budget == 0:
             logger.info(
@@ -1071,6 +1071,7 @@ class VerilogMaker:
                     dut_code=dut_code,
                     testbench_code=result.testbench_code,
                     failing_signal="unknown",
+                    error_context=error_context,
                 )
                 fixed_dut = self._extract_verilog_from_response(fixed_dut)
 
