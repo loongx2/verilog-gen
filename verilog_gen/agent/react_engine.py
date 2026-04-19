@@ -332,14 +332,10 @@ class BaseReActAgent(ABC):
             last_step = self.history[-1]
             # If there was an action but no observation, return the action parameters
             if last_step.action and last_step.action.parameters:
-                return str(last_step.action.parameters.get(
-                    "result",
-                    last_step.action.parameters.get(
-                        "plan",
-                        last_step.action.parameters.get(
-                            "code",
-                            last_step.action.parameters.get("fix", str(last_step.action.parameters))
-                        )
-                    )
-                ))
+                # Try common parameter keys in priority order
+                for key in ("result", "debug_result", "plan", "code", "fix"):
+                    if key in last_step.action.parameters:
+                        return str(last_step.action.parameters[key])
+                # Last resort: stringify the entire dict
+                return str(last_step.action.parameters)
         return None
