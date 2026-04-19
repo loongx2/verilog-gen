@@ -19,7 +19,9 @@ Run with live Ollama + iverilog:
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch, PropertyMock
@@ -582,3 +584,224 @@ class TestLiveEndToEnd:
         finally:
             os.unlink(vf)
             os.unlink(tf)
+
+
+# ---------------------------------------------------------------------------
+# 7. Hierarchical decomposition
+# ---------------------------------------------------------------------------
+
+class TestDecomposeSpec:
+    """Unit tests for CoderAgent.decompose_spec()."""
+
+    def _make_coder(self):
+        from verilog_gen.agent.multi_agent import CoderAgent
+        mock_llm = MagicMock()
+        registry = ToolRegistry()
+        return CoderAgent(llm_client=mock_llm, tool_registry=registry, model="test")
+
+    def test_decompose_returns_modules_for_valid_json(self):
+        coder = self._make_coder()
+        mock_client = MagicMock()
+        mock_client.generate.return_value = json.dumps({
+            "decompose": True,
+            "top_module": "uart_top",
+            "modules": [
+                {"name": "uart_tx", "description": "UART transmitter", "ports": [], "parameters": []},
+                {"name": "uart_rx", "description": "UART receiver", "ports": [], "parameters": []},
+                {"name": "uart_top", "description": "Top wrapper", "ports": [], "parameters": []},
+            ]
+        })
+
+        result = coder.decompose_spec("Create a UART", decomposition_client=mock_client)
+        assert len(result) == 3
+        assert result[0]["name"] == "uart_tx"
+        assert result[-1]["name"] == "uart_top"
+
+    def test_decompose_returns_empty_for_no_decompose(self):
+        coder = self._make_coder()
+        mock_client = MagicMock()
+        mock_client.generate.return_value = json.dumps({
+            "decompose": False,
+            "top_module": "",
+            "modules": []
+        })
+
+        result = coder.decompose_spec("Create a 4-bit counter", decomposition_client=mock_client)
+        assert result == []
+
+    def test_decompose_returns_empty_for_invalid_json(self):
+        coder = self._make_coder()
+        mock_client = MagicMock()
+        mock_client.generate.return_value = "This is not JSON at all"
+
+        result = coder.decompose_spec("Create something", decomposition_client=mock_client)
+        assert result == []
+
+    def test_decompose_returns_empty_for_single_module(self):
+        coder = self._make_coder()
+        mock_client = MagicMock()
+        mock_client.generate.return_value = json.dumps({
+            "decompose": True,
+            "top_module": "counter",
+            "modules": [
+                {"name": "counter", "description": "A counter", "ports": [], "parameters": []}
+            ]
+        })
+
+        result = coder.decompose_spec("Create a counter", decomposition_client=mock_client)
+        assert result == []
+
+    def test_decompose_strips_markdown_fences(self):
+        coder = self._make_coder()
+        mock_client = MagicMock()
+        mock_client.generate.return_value = '```json\n' + json.dumps({
+            "decompose": True,
+            "top_module": "top",
+            "modules": [
+                {"name": "a", "description": "module A", "ports": [], "parameters": []},
+                {"name": "top", "description": "wrapper", "ports": [], "parameters": []},
+            ]
+        }) + '\n```'
+
+        result = coder.decompose_spec("Create something", decomposition_client=mock_client)
+        assert len(result) == 2
+
+
+class TestExtractAllModules:
+    """Unit tests for VerilogMaker._extract_all_modules()."""
+
+    def test_extracts_multiple_modules(self):
+        text = """
+module uart_tx (input clk);
+  // tx logic
+endmodule
+
+module uart_rx (input clk);
+  // rx logic
+endmodule
+
+module uart_top (input clk);
+  uart_tx tx_inst (.clk(clk));
+  uart_rx rx_inst (.clk(clk));
+endmodule
+"""
+        modules = VerilogMaker._extract_all_modules(text)
+        assert len(modules) == 3
+        assert "uart_tx" in modules[0]
+        assert "uart_rx" in modules[1]
+        assert "uart_top" in modules[2]
+
+    def test_extracts_single_module(self):
+        text = "module counter (input clk); endmodule"
+        modules = VerilogMaker._extract_all_modules(text)
+        assert len(modules) == 1
+
+    def test_strips_markdown_fences(self):
+        text = "```verilog\nmodule a; endmodule\n```\nSome text\n```verilog\nmodule b; endmodule\n```"
+        modules = VerilogMaker._extract_all_modules(text)
+        assert len(modules) == 2
+
+    def test_empty_text(self):
+        assert VerilogMaker._extract_all_modules("") == []
+        assert VerilogMaker._extract_all_modules("no modules here") == []
+
+
+class TestGenerateHierarchical:
+    """Unit tests for VerilogMaker._generate_hierarchical()."""
+
+    def test_hierarchical_generates_all_submodules(self):
+        maker, mock_sim, _ = _make_mock_maker()
+
+        # Mock coder to return different modules per call
+        call_count = [0]
+        def fake_generate(spec):
+            call_count[0] += 1
+            name_match = re.search(r"MODULE NAME:\s*(\w+)", spec)
+            name = name_match.group(1) if name_match else f"mod{call_count[0]}"
+            return f"module {name} (input clk); endmodule"
+        maker.coder.generate_code = fake_generate
+
+        # Mock syntax checker to always pass
+        mock_obs = Observation(success=True, content="OK", metadata={})
+        maker.tool_registry = MagicMock()
+        maker.tool_registry.execute.return_value = mock_obs
+
+        from verilog_gen.framework import GenerationResult
+        result = GenerationResult(specification="test")
+
+        sub_modules = [
+            {"name": "uart_tx", "description": "TX module", "ports": [], "parameters": []},
+            {"name": "uart_rx", "description": "RX module", "ports": [], "parameters": []},
+            {"name": "uart_top", "description": "Top wrapper", "ports": [], "parameters": []},
+        ]
+
+        result = maker._generate_hierarchical(result, sub_modules)
+        assert "uart_tx" in result.verilog_code
+        assert "uart_rx" in result.verilog_code
+        assert "uart_top" in result.verilog_code
+        assert result.diagnostics.get("hierarchical") is True
+        assert result.diagnostics.get("sub_module_count") == 3
+
+    def test_hierarchical_falls_back_on_submodule_failure(self):
+        maker, mock_sim, _ = _make_mock_maker()
+
+        # Coder returns nothing (empty string)
+        maker.coder.generate_code = MagicMock(return_value="")
+
+        # Mock _generate_and_verify as the fallback
+        from verilog_gen.framework import GenerationResult
+        fallback_result = GenerationResult(specification="test")
+        fallback_result.verilog_code = "module fallback; endmodule"
+        maker._generate_and_verify = MagicMock(return_value=fallback_result)
+
+        result = GenerationResult(specification="test")
+        sub_modules = [
+            {"name": "a", "description": "A", "ports": [], "parameters": []},
+            {"name": "b", "description": "B", "ports": [], "parameters": []},
+        ]
+
+        result = maker._generate_hierarchical(result, sub_modules)
+        # Should have fallen back to single-module
+        maker._generate_and_verify.assert_called_once()
+
+
+class TestGenerateWithDecomposition:
+    """Test that generate() calls decomposition path when appropriate."""
+
+    def test_generate_uses_hierarchical_when_decomposed(self):
+        maker, mock_sim, _ = _make_mock_maker()
+
+        # Mock decompose to return 2 modules
+        maker._decompose_spec = MagicMock(return_value=[
+            {"name": "a", "description": "A", "ports": [], "parameters": []},
+            {"name": "top", "description": "Top", "ports": [], "parameters": []},
+        ])
+
+        # Mock hierarchical generation
+        from verilog_gen.framework import GenerationResult, PipelineStage
+        hier_result = GenerationResult(specification="test")
+        hier_result.verilog_code = "module a; endmodule\n\nmodule top; endmodule"
+        hier_result.diagnostics["syntax_pass"] = True
+        maker._generate_hierarchical = MagicMock(return_value=hier_result)
+        maker._generate_and_verify = MagicMock()
+
+        result = maker.generate("Create a UART")
+        maker._generate_hierarchical.assert_called_once()
+        maker._generate_and_verify.assert_not_called()
+
+    def test_generate_uses_single_module_when_not_decomposed(self):
+        maker, mock_sim, _ = _make_mock_maker()
+
+        # Mock decompose to return empty (no decomposition)
+        maker._decompose_spec = MagicMock(return_value=[])
+
+        from verilog_gen.framework import GenerationResult
+        single_result = GenerationResult(specification="test")
+        single_result.verilog_code = "module counter; endmodule"
+        single_result.diagnostics["syntax_pass"] = True
+        maker._generate_and_verify = MagicMock(return_value=single_result)
+        maker._generate_hierarchical = MagicMock()
+
+        result = maker.generate("Create a counter")
+        maker._generate_and_verify.assert_called_once()
+        maker._generate_hierarchical.assert_not_called()

@@ -19,6 +19,7 @@ from verilog_gen.prompts.templates import (
     DEBUG_SYSTEM_PROMPT,
     TESTBENCH_SYSTEM_PROMPT,
     TESTBENCH_REFLEXION_PROMPT,
+    DECOMPOSITION_SYSTEM_PROMPT,
 )
 from verilog_gen.tools.module_parser import ModuleInterface
 
@@ -107,6 +108,81 @@ class CoderAgent(BaseReActAgent):
             model=self.model,
             system=self.get_system_prompt()
         )
+
+    def decompose_spec(
+        self,
+        specification: str,
+        decomposition_client: Any = None,
+        decomposition_model: str | None = None,
+    ) -> list[dict]:
+        """Decompose a specification into sub-module specs.
+
+        Calls the LLM with :data:`DECOMPOSITION_SYSTEM_PROMPT` and parses
+        the JSON response.  Falls back to an empty list (meaning "no
+        decomposition — use single-module flow") on parse failure.
+
+        Args:
+            specification: Natural-language module specification.
+            decomposition_client: LLM client for decomposition (defaults to
+                ``self.llm_client``).  In hybrid mode the caller passes the
+                Gemini client for JSON reliability.
+            decomposition_model: Model override for the decomposition call.
+
+        Returns:
+            A list of sub-module dicts (each with ``name``, ``description``,
+            ``ports``, ``parameters``).  Empty list means "do not decompose".
+        """
+        client = decomposition_client or self.llm_client
+        model = decomposition_model or self.model
+
+        raw = client.generate(
+            prompt=specification,
+            model=model,
+            system=DECOMPOSITION_SYSTEM_PROMPT,
+            max_tokens=4096,
+        )
+
+        # Strip markdown fences / thinking tags
+        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL)
+        raw = re.sub(r"<thinking>.*?</thinking>", "", raw, flags=re.DOTALL)
+        raw = raw.strip()
+        if raw.startswith("```"):
+            raw = raw.split("```", 2)[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+            raw = raw.rsplit("```", 1)[0].strip()
+
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            logger.warning("decompose_spec: failed to parse JSON — falling back to single module")
+            return []
+
+        if not isinstance(data, dict):
+            logger.warning("decompose_spec: response is not a dict — falling back")
+            return []
+
+        if not data.get("decompose", False):
+            logger.info("decompose_spec: LLM decided not to decompose")
+            return []
+
+        modules = data.get("modules", [])
+        if not isinstance(modules, list) or len(modules) < 2:
+            logger.warning("decompose_spec: need >= 2 modules for decomposition — falling back")
+            return []
+
+        # Validate each module has at least name and description
+        for m in modules:
+            if not isinstance(m, dict) or "name" not in m or "description" not in m:
+                logger.warning("decompose_spec: invalid module entry %s — falling back", m)
+                return []
+
+        logger.info(
+            "decompose_spec: decomposed into %d modules: %s",
+            len(modules),
+            [m["name"] for m in modules],
+        )
+        return modules
 
 
 class ReflexionAgent(BaseReActAgent):
