@@ -382,8 +382,22 @@ class TestbenchAgent(BaseReActAgent):
             else ""
         )
 
+        # Extract parameter/localparam declarations from the DUT body so the
+        # LLM knows timing constants (e.g. BIT_COUNTER=434) and uses them
+        # for clock-cycle delay calculations in the testbench.
+        params_block = ""
+        if dut_code:
+            param_lines = [
+                line.strip().rstrip(";")
+                for line in dut_code.splitlines()
+                if re.match(r"\s*(local)?param(eter)?\b", line)
+            ]
+            if param_lines:
+                params_block = "DUT PARAMETERS:\n" + "\n".join(param_lines) + "\n\n"
+
         prompt = (
             f"{interface_block}"
+            f"{params_block}"
             f"SPECIFICATION:\n{specification}"
         )
 

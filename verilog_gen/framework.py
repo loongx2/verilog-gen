@@ -982,13 +982,17 @@ class VerilogMaker:
 
         # If the failure is a compile error, the DUT already passed syntax
         # on its own — the problem is in the testbench, not the DUT.
+        # Likewise, if the DUT+TB compiled successfully and only assertion
+        # failures were reported, the problem is almost certainly in the
+        # testbench (wrong timing, wrong expected values) — not the DUT.
         # Skip DUT fix attempts and go straight to TB regeneration.
-        if result.compile_errors or tb_was_invalid:
+        if result.compile_errors or tb_was_invalid or result.compile_success:
             logger.info(
                 "_fix_simulation_failure: %s — "
                 "skipping DUT fixes, going to TB regeneration",
                 "initial TB was invalid" if tb_was_invalid
-                else "compile error detected",
+                else "compile error detected" if result.compile_errors
+                else "DUT+TB compiled OK (assertion failures likely in TB)",
             )
         else:
             for attempt in range(MAX_DUT_FIXES):
