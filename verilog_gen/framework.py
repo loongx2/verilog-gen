@@ -313,10 +313,9 @@ class VerilogMaker:
 
         Pipeline:
         1. Retrieve relevant knowledge from vector DB
-        2. Decompose spec into sub-modules (hierarchical)
-        3. If decomposed: generate each sub-module, concatenate, verify
-           If single-module: generate + verify + reflexion loop
-        4. Debug (if testbench present and code failed)
+        2. Generate Verilog code directly
+        3. Verify syntax
+        4. Reflexion: fix syntax errors (up to max_attempts)
 
         Args:
             specification: Natural language description of the module
@@ -333,15 +332,8 @@ class VerilogMaker:
             # Stage 1: Knowledge Retrieval
             result = self._retrieve_knowledge(result)
 
-            # Stage 2: Decompose + Generate
-            sub_modules = self._decompose_spec(specification)
-
-            if len(sub_modules) >= 2:
-                # Hierarchical path: generate each sub-module independently
-                result = self._generate_hierarchical(result, sub_modules)
-            else:
-                # Single-module path: original flow
-                result = self._generate_and_verify(result)
+            # Stage 2: Generate + Verify + Reflexion loop
+            result = self._generate_and_verify(result)
 
             # Stage 3: Debug (if we have a testbench)
             if result.testbench_code and not result.success:
@@ -364,250 +356,6 @@ class VerilogMaker:
             result.error_messages.append(str(e))
 
         return result
-
-    # ──────────────────────────────────────────────────────────────────────
-    # Hierarchical decomposition + generation
-    # ──────────────────────────────────────────────────────────────────────
-
-    def _decompose_spec(self, specification: str) -> list[dict]:
-        """Ask the LLM to decompose *specification* into sub-modules.
-
-        In hybrid mode, uses the Gemini client for JSON reliability.
-        Returns an empty list if decomposition is not warranted.
-        """
-        # Choose the best client for JSON output
-        if self.backend == "hybrid":
-            dec_client = self._debug_client
-            dec_model = self._debug_client.default_model
-        else:
-            dec_client = self.llm_client
-            dec_model = self.model
-
-        return self.coder.decompose_spec(
-            specification=specification,
-            decomposition_client=dec_client,
-            decomposition_model=dec_model,
-        )
-
-    def _generate_hierarchical(
-        self,
-        result: GenerationResult,
-        sub_modules: list[dict],
-    ) -> GenerationResult:
-        """Generate each sub-module independently and concatenate.
-
-        Sub-modules are ordered leaf-first, top-last (as returned by
-        decompose_spec).  Each sub-module is generated via the existing
-        ``CoderAgent.generate_code()`` and individually syntax-checked.
-        If a sub-module fails syntax, it goes through the quick-fix +
-        reflexion loop (only for that sub-module, not the whole design).
-
-        The concatenated result is then syntax-checked as a whole to
-        catch inter-module wiring errors.
-        """
-        result.pipeline_stage = PipelineStage.GENERATE
-        logger.info(
-            "Hierarchical generation: %d sub-modules %s",
-            len(sub_modules),
-            [m["name"] for m in sub_modules],
-        )
-
-        # Build enriched prompt with retrieved knowledge
-        knowledge_text = "\n\n".join(
-            f"[{k['category']}] {k['text']}"
-            for k in result.retrieved_knowledge[:5]
-        )
-
-        generated_modules: list[str] = []  # code strings, leaf-first order
-        generated_interfaces: list[str] = []  # port summaries for top-module context
-
-        for idx, mod_spec in enumerate(sub_modules):
-            is_top = idx == len(sub_modules) - 1
-            mod_name = mod_spec["name"]
-            logger.info(
-                "Generating sub-module %d/%d: %s%s",
-                idx + 1, len(sub_modules), mod_name,
-                " (top)" if is_top else "",
-            )
-
-            # Build per-module specification
-            spec_parts = [f"MODULE NAME: {mod_name}"]
-            spec_parts.append(f"DESCRIPTION:\n{mod_spec['description']}")
-
-            # Ports
-            ports = mod_spec.get("ports", [])
-            if ports:
-                port_lines = []
-                for p in ports:
-                    w = p.get("width", "")
-                    w_str = f" {w}" if w else ""
-                    port_lines.append(f"  {p['direction']}{w_str} {p['name']}")
-                spec_parts.append("PORTS:\n" + "\n".join(port_lines))
-
-            # Parameters
-            params = mod_spec.get("parameters", [])
-            if params:
-                param_lines = [f"  {p['name']} = {p['default']}" for p in params]
-                spec_parts.append("PARAMETERS:\n" + "\n".join(param_lines))
-
-            # For the top module, include child interfaces so the LLM can
-            # write correct instantiations
-            if is_top and generated_interfaces:
-                spec_parts.append(
-                    "SUB-MODULE INTERFACES (instantiate these — do NOT re-implement their logic):\n"
-                    + "\n\n".join(generated_interfaces)
-                )
-
-            if knowledge_text:
-                spec_parts.append(f"RELEVANT KNOWLEDGE / PATTERNS:\n{knowledge_text}")
-
-            sub_spec = "\n\n".join(spec_parts)
-
-            # Generate
-            raw_code = self.coder.generate_code(sub_spec)
-            code = self._extract_verilog_from_response(raw_code)
-
-            if not code:
-                result.error_messages.append(f"Sub-module {mod_name}: no code generated")
-                continue
-
-            # Per-module syntax check + fix
-            code = self._fix_submodule_syntax(code, mod_name, result)
-            if code is None:
-                # All fix attempts failed — abort hierarchical generation,
-                # fall back to single-module path
-                logger.warning(
-                    "Sub-module %s failed all syntax fix attempts — "
-                    "falling back to single-module generation",
-                    mod_name,
-                )
-                return self._generate_and_verify(result)
-
-            generated_modules.append(code)
-
-            # Record interface summary for top-module context
-            interface_summary = self._module_interface_summary(code, mod_name)
-            generated_interfaces.append(interface_summary)
-
-        if not generated_modules:
-            result.error_messages.append("Hierarchical generation: no modules were generated")
-            return self._generate_and_verify(result)
-
-        # Concatenate: leaf modules first, top module last
-        concatenated = "\n\n".join(generated_modules)
-        result.verilog_code = concatenated
-
-        # Final syntax check on the concatenated design
-        syntax_obs = self.tool_registry.execute("check_syntax", code=concatenated)
-        if syntax_obs.success:
-            lint_obs = self.tool_registry.execute("lint", code=concatenated)
-            result.diagnostics["syntax_pass"] = True
-            result.diagnostics["lint_pass"] = lint_obs.success
-            result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
-            result.diagnostics["hierarchical"] = True
-            result.diagnostics["sub_module_count"] = len(generated_modules)
-            logger.info(
-                "Hierarchical generation succeeded: %d modules, syntax OK",
-                len(generated_modules),
-            )
-        else:
-            # Inter-module wiring errors — try reflexion on the whole thing
-            logger.warning(
-                "Concatenated design has syntax errors: %s",
-                syntax_obs.content[:200],
-            )
-            fixed_code = self.reflexion.propose_fix(
-                original_code=concatenated,
-                error_info=syntax_obs.content,
-            )
-            extracted = self._extract_verilog_from_response(fixed_code)
-            if not extracted:
-                # Try extracting all modules from the reflexion output
-                all_mods = self._extract_all_modules(fixed_code)
-                if all_mods:
-                    extracted = "\n\n".join(all_mods)
-
-            if extracted:
-                recheck = self.tool_registry.execute("check_syntax", code=extracted)
-                if recheck.success:
-                    lint_obs = self.tool_registry.execute("lint", code=extracted)
-                    result.verilog_code = extracted
-                    result.diagnostics["syntax_pass"] = True
-                    result.diagnostics["lint_pass"] = lint_obs.success
-                    result.diagnostics["lint_output"] = lint_obs.content[:500] if lint_obs.content else ""
-                    result.diagnostics["hierarchical"] = True
-                    result.diagnostics["sub_module_count"] = len(generated_modules)
-                    result.diagnostics["reflexion_fix_applied"] = True
-                    logger.info("Reflexion fixed concatenated design")
-                else:
-                    result.diagnostics["syntax_pass"] = False
-                    result.error_messages.append(
-                        f"Hierarchical reflexion fix failed: {recheck.content[:300]}"
-                    )
-            else:
-                result.diagnostics["syntax_pass"] = False
-                result.error_messages.append(
-                    f"Hierarchical syntax check failed: {syntax_obs.content[:300]}"
-                )
-
-        return result
-
-    def _fix_submodule_syntax(
-        self, code: str, mod_name: str, result: GenerationResult
-    ) -> Optional[str]:
-        """Try quick-fix then reflexion for a single sub-module.
-
-        Returns the fixed code, or None if all attempts fail.
-        """
-        syntax_obs = self.tool_registry.execute("check_syntax", code=code)
-        if syntax_obs.success:
-            return code
-
-        # Quick fix
-        quick_fixed, rules = self.quick_fixer.fix(code, syntax_obs.content)
-        if rules:
-            qf_check = self.tool_registry.execute("check_syntax", code=quick_fixed)
-            if qf_check.success:
-                logger.info("Sub-module %s: quick-fix resolved with %s", mod_name, rules)
-                return quick_fixed
-            code = quick_fixed
-            error_for_fix = qf_check.content
-        else:
-            error_for_fix = syntax_obs.content
-
-        # Reflexion (up to 2 attempts for a single sub-module)
-        for attempt in range(2):
-            fixed = self.reflexion.propose_fix(
-                original_code=code,
-                error_info=error_for_fix,
-            )
-            extracted = self._extract_verilog_from_response(fixed)
-            if not extracted:
-                continue
-            recheck = self.tool_registry.execute("check_syntax", code=extracted)
-            if recheck.success:
-                logger.info("Sub-module %s: reflexion fix succeeded on attempt %d", mod_name, attempt + 1)
-                return extracted
-            code = extracted
-            error_for_fix = recheck.content
-            result.error_messages.append(
-                f"Sub-module {mod_name} reflexion attempt {attempt + 1}: {recheck.content[:200]}"
-            )
-
-        logger.warning("Sub-module %s: all fix attempts failed", mod_name)
-        return None
-
-    @staticmethod
-    def _module_interface_summary(code: str, fallback_name: str) -> str:
-        """Return a compact text summary of a module's interface from its code.
-
-        Used to give the top-level module context about child interfaces.
-        """
-        try:
-            mi = parse_module(code)
-            return mi.format_for_prompt()
-        except ValueError:
-            return f"Module: {fallback_name}\n(interface could not be parsed)"
 
     def _retrieve_knowledge(self, result: GenerationResult) -> GenerationResult:
         """Retrieve relevant knowledge from vector DB."""
@@ -882,23 +630,6 @@ class VerilogMaker:
                 return truncated + "\nendmodule"
 
         return None
-
-    @staticmethod
-    def _extract_all_modules(text: str) -> list[str]:
-        """Extract ALL ``module ... endmodule`` blocks from *text*.
-
-        Used by hierarchical generation to collect the concatenated output
-        that contains multiple sub-module definitions.
-
-        Returns a list of module code strings (may be empty).
-        """
-        # Strip thinking blocks and markdown fences
-        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-        text = re.sub(r"<thinking>.*?</thinking>", "", text, flags=re.DOTALL)
-        text = re.sub(r"```(?:verilog|Verilog|hdl|HDL|systemverilog|SystemVerilog)?\s*\n", "", text)
-        text = re.sub(r"```\s*", "", text)
-
-        return [m.strip() for m in re.findall(r'module\s+\w+.*?endmodule', text, re.DOTALL)]
 
     @staticmethod
     def _is_complete_module(code: str) -> bool:
