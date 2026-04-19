@@ -314,18 +314,24 @@ TESTBENCH BOILERPLATE RULES
          reg [7:0] buf = 0;  // ← ILLEGAL in Verilog-2001
        end
 
-9. CONTROL SIGNAL PULSE BEHAVIOR
-   - Outputs like tx_done, rx_valid, rx_error are ONE-CYCLE PULSES asserted
-     briefly after an operation completes — they are LOW (0) in idle/reset.
-   - NEVER add a test that expects tx_done===1 immediately after reset — in
-     idle the DUT drives it LOW.
-   - Correct pattern to catch a completion pulse:
+9. COMPLETION SIGNAL BEHAVIOR
+   - Outputs like tx_done, rx_valid, rx_error are LOW (0) in idle/reset.
+   - Different DUTs implement these differently: some pulse them HIGH for one
+     cycle, others hold them HIGH until the next operation starts. You cannot
+     know which behavior the DUT uses.
+   - Therefore: ONLY test that the signal ASSERTED (went to 1) after
+     triggering the operation. NEVER test that it de-asserted (went back to 0)
+     — that depends on DUT internals and is not part of the interface contract.
+   - NEVER expect tx_done===1 immediately after reset — in idle it is LOW.
+   - Correct pattern — wait for assertion only:
+       tx_start = 1; @(posedge clk); tx_start = 0;
        wait_cycles = 0;
        while (tx_done !== 1 && wait_cycles < MAX_WAIT) begin
          @(posedge clk); wait_cycles = wait_cycles + 1;
        end
        if (tx_done !== 1) begin $display("FAIL: ..."); fail_count=fail_count+1; end
-   - After reset, if you want to verify idle state, check tx_done===0, NOT 1.
+       // Do NOT add: if (tx_done !== 0) ... "did not de-assert" ...
+   - After reset, verify idle by checking tx_done===0, NOT 1.
 
 ═══════════════════════════════════════════════════════════════
 OUTPUT FORMAT
@@ -441,22 +447,23 @@ PATTERN TB-12 — timing mismatch between DUT and testbench
          parameter BIT_PERIOD = 2000;
          repeat(BIT_PERIOD) @(posedge clk); // each bit lasts 2000 cycles
 
-PATTERN TB-13 — wrong idle-state expectation for pulse outputs
-  Symptom: "tx_done not asserted after reset" or "rx_valid not asserted in idle".
-  Root cause: Test expects a completion-pulse signal (tx_done, rx_valid,
-              rx_error) to be HIGH immediately after reset or in idle state.
-              These signals are LOW (0) when idle and pulse HIGH briefly only
-              after an operation completes.
-  Fix: Remove or rewrite any test that checks tx_done===1 or rx_valid===1
-       without first triggering the corresponding operation. After reset,
-       verify idle by checking tx_done===0. After triggering an operation,
-       use a bounded wait loop to catch the pulse:
-         tx_start = 1; @(posedge clk); tx_start = 0;
-         wait_cycles = 0;
-         while (tx_done !== 1 && wait_cycles < MAX_WAIT) begin
-           @(posedge clk); wait_cycles = wait_cycles + 1;
-         end
-         if (tx_done !== 1) begin ... FAIL ... end
+PATTERN TB-13 — wrong completion-signal expectation
+  Symptom: "tx_done not asserted after reset", "tx_done did not de-assert",
+           "rx_valid not asserted in idle".
+  Root cause A: Test expects tx_done/rx_valid HIGH in idle or immediately
+               after reset — these signals are LOW (0) in idle.
+  Root cause B: Test checks that tx_done/rx_valid DE-ASSERTS (goes back to 0)
+               after an operation. Some DUTs pulse the signal, others hold it
+               HIGH until the next operation. Checking de-assertion is fragile.
+  Fix: (1) After reset, check tx_done===0, NOT ===1.
+       (2) After triggering an operation, wait for assertion only:
+             wait_cycles = 0;
+             while (tx_done !== 1 && wait_cycles < MAX_WAIT) begin
+               @(posedge clk); wait_cycles = wait_cycles + 1;
+             end
+             if (tx_done !== 1) begin ... FAIL ... end
+       (3) DELETE any "did not de-assert" check. Never verify tx_done===0
+           after a successful operation. Just move on to the next test.
 
 ══════════════════════════════════════════════════════════════
 GENERAL REPAIR RULES (apply always)
