@@ -769,7 +769,10 @@ class VerilogMaker:
         if result.verilog_code:
             with open(v_file, "w") as f:
                 f.write("// VerilogMaker Generated Code\n")
-                f.write(f"// Specification: {result.specification}\n")
+                spec_commented = "\n".join(
+                    f"// {line}" for line in result.specification.splitlines()
+                )
+                f.write(f"// Specification:\n{spec_commented}\n")
                 f.write(f"// Timestamp: {result.timestamp}\n")
                 f.write(f"// Success: {result.success}\n")
                 f.write(f"// Model: {self.model}\n")
