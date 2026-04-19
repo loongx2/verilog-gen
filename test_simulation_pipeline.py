@@ -434,23 +434,35 @@ class TestFixSimulationFailure:
 
     def test_debug_agent_called_on_failure(self):
         maker, mock_sim, mock_tb = _make_mock_maker()
-        # All simulation calls still fail so the loop runs fully
+        # All simulation calls still fail so the loop runs fully.
+        # DUT fixes are only attempted when compile_success=False (runtime
+        # assertion failures skip DUT fixes and go straight to TB regen).
+        mock_sim.execute.return_value = _make_fail_obs()
+        r = self._failing_result()
+        r.compile_success = False  # force DUT-fix path
+        r = maker._fix_simulation_failure(r, module_info=None, specification="")
+        assert maker.debug.debug_failure.call_count >= 1
+
+    def test_debug_agent_skipped_on_assertion_failure_with_compile_success(self):
+        """compile_success=True + assertion failures → DUT fixes skipped entirely."""
+        maker, mock_sim, mock_tb = _make_mock_maker()
         mock_sim.execute.return_value = _make_fail_obs()
         r = maker._fix_simulation_failure(
             self._failing_result(), module_info=None, specification=""
         )
-        assert maker.debug.debug_failure.call_count >= 1
+        assert maker.debug.debug_failure.call_count == 0
 
     def test_passes_after_first_dut_fix(self):
         maker, mock_sim, mock_tb = _make_mock_maker()
-        # debug returns a different module → simulator passes on 2nd call
+        # DUT fixes only trigger when compile_success=False.
+        # debug returns a different module → simulator passes on next call.
         maker.debug.debug_failure.return_value = COUNTER_V.replace(
             "up_counter_4bit", "up_counter_4bit_fixed"
         )
         mock_sim.execute.side_effect = [_make_pass_obs()]
-        r = maker._fix_simulation_failure(
-            self._failing_result(), module_info=None, specification=""
-        )
+        r = self._failing_result()
+        r.compile_success = False  # force DUT-fix path
+        r = maker._fix_simulation_failure(r, module_info=None, specification="")
         assert r.passed is True
 
     def test_tb_regeneration_called_after_dut_fixes_exhausted(self):
