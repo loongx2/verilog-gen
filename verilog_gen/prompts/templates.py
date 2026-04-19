@@ -285,6 +285,27 @@ TESTBENCH BOILERPLATE RULES
    - ALWAYS use the actual DUT baud/bit-period constants from DUT PARAMETERS
      for delay values — never guess 10 cycles when the DUT needs 434.
 
+8. MODULE-LEVEL DECLARATIONS ONLY
+   - NEVER declare reg, integer, real, or time variables inside initial or
+     always blocks — this is SystemVerilog syntax and causes a compile error
+     in Verilog-2001 (iverilog default mode).
+   - ALL variable declarations MUST appear at module level, before any
+     initial or always block. This includes loop counters and temp buffers.
+   - CORRECT:
+       module tb;
+         integer fail_count = 0;
+         integer i;                    // loop counter at module level
+         reg [10:0] captured = 0;      // buffer at module level
+         initial begin
+           for (i = 0; i < 8; i = i + 1) ...  // use i here
+         end
+       endmodule
+   - WRONG:
+       initial begin
+         integer i;          // ← ILLEGAL in Verilog-2001
+         reg [7:0] buf = 0;  // ← ILLEGAL in Verilog-2001
+       end
+
 ═══════════════════════════════════════════════════════════════
 OUTPUT FORMAT
 ═══════════════════════════════════════════════════════════════
@@ -363,6 +384,25 @@ PATTERN TB-10 — $dumpfile / $dumpvars missing or wrong scope
   Fix: Add inside a separate initial block:
          $dumpfile("tb_dump.vcd");
          $dumpvars(0, tb);
+
+PATTERN TB-11 — variable declarations inside procedural blocks
+  Error contains: "syntax error" at a line containing "reg", "integer", "real",
+                  or "time" that appears inside an initial or always block.
+  Root cause: Verilog-2001 forbids variable declarations inside procedural
+              blocks (initial/always). This is SystemVerilog syntax only.
+  Fix: Move EVERY reg, integer, real, and time declaration to module scope —
+       above all initial and always blocks. Example:
+         // WRONG:
+         initial begin
+           integer i;         // ← syntax error in Verilog-2001
+           reg [7:0] buf = 0; // ← syntax error in Verilog-2001
+         end
+         // CORRECT:
+         integer i;
+         reg [7:0] buf = 0;
+         initial begin
+           // use i and buf here
+         end
 
 ══════════════════════════════════════════════════════════════
 GENERAL REPAIR RULES (apply always)

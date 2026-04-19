@@ -653,44 +653,18 @@ class VerilogMaker:
 
     @staticmethod
     def _is_valid_tb(tb_code: str, dut_code: str) -> tuple[bool, str]:
-        """Run iverilog -t null on DUT + TB, then apply structural checks.
+        """Apply structural checks then iverilog -t null on DUT + TB.
+
+        Structural checks run first (regex-based, always available) so that
+        clear, actionable messages are returned even when the code has compile
+        errors.  iverilog is the final gate for complete syntax validation.
 
         Returns (valid: bool, error_msg: str).  The DUT must be included so
         that the module instantiation inside the TB resolves correctly.
         """
         import tempfile, subprocess, os
 
-        dut_path: Optional[str] = None
-        tb_path: Optional[str] = None
-        try:
-            dut_f = tempfile.NamedTemporaryFile(mode="w", suffix="_dut.v", delete=False)
-            tb_f  = tempfile.NamedTemporaryFile(mode="w", suffix="_tb.v",  delete=False)
-            dut_f.write(dut_code); dut_f.close()
-            tb_f.write(tb_code);   tb_f.close()
-            dut_path = dut_f.name
-            tb_path  = tb_f.name
-
-            proc = subprocess.run(
-                ["iverilog", "-t", "null", dut_path, tb_path],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            if proc.returncode != 0:
-                return False, proc.stderr.strip()
-        except FileNotFoundError:
-            pass  # iverilog not installed — skip syntax check, still run structural checks
-        except subprocess.TimeoutExpired:
-            return False, "iverilog syntax check timed out"
-        finally:
-            for p in (dut_path, tb_path):
-                if p:
-                    try:
-                        os.unlink(p)
-                    except OSError:
-                        pass
-
-        # ── Structural checks ─────────────────────────────────────────────
+        # ── Structural checks (run FIRST — before iverilog) ───────────────
         issues: list[str] = []
 
         # 1. Module is named 'tb'
@@ -760,8 +734,57 @@ class VerilogMaker:
             )
             break
 
+        # 8. No variable declarations inside procedural blocks (Verilog-2001 violation)
+        #    `reg`/`integer`/`real`/`time` inside `initial begin...end` or
+        #    `always begin...end` is SystemVerilog syntax. iverilog rejects it
+        #    with an unhelpful "syntax error" on the declaration line.
+        for block_m in re.finditer(
+            r'(?:initial|always\b[^;@(]*)\s*begin\b(.*?)(?=\bend\b)',
+            tb_code, re.DOTALL
+        ):
+            body = block_m.group(1)
+            if re.search(r'^\s*(reg|integer|real|time)\b', body, re.MULTILINE):
+                issues.append(
+                    "STRUCTURAL: variable declarations (reg/integer/real/time) inside "
+                    "initial/always blocks require SystemVerilog — move ALL variable "
+                    "declarations to module level, before the first initial/always block"
+                )
+                break
+
         if issues:
             return False, "\n".join(issues)
+
+        # ── iverilog syntax check (final gate) ────────────────────────────
+        dut_path: Optional[str] = None
+        tb_path: Optional[str] = None
+        try:
+            dut_f = tempfile.NamedTemporaryFile(mode="w", suffix="_dut.v", delete=False)
+            tb_f  = tempfile.NamedTemporaryFile(mode="w", suffix="_tb.v",  delete=False)
+            dut_f.write(dut_code); dut_f.close()
+            tb_f.write(tb_code);   tb_f.close()
+            dut_path = dut_f.name
+            tb_path  = tb_f.name
+
+            proc = subprocess.run(
+                ["iverilog", "-t", "null", dut_path, tb_path],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode != 0:
+                return False, proc.stderr.strip()
+        except FileNotFoundError:
+            pass  # iverilog not installed — structural checks already passed
+        except subprocess.TimeoutExpired:
+            return False, "iverilog syntax check timed out"
+        finally:
+            for p in (dut_path, tb_path):
+                if p:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+
         return True, ""
 
     def _debug(self, result: GenerationResult) -> GenerationResult:
