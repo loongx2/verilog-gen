@@ -279,11 +279,19 @@ TESTBENCH BOILERPLATE RULES
          $display("FAIL: test_N: timed out waiting for signal");
          fail_count = fail_count + 1;
        end
-   - For UART (CLK_FREQ=50MHz, BAUD=115200): 10 bits × 434 cycles = 4340 cycles.
-     Use MAX_WAIT = 6000 (generous margin). Use the DUT PARAMETERS values if given.
+   - CRITICAL — USE DUT'S ACTUAL TIMING CONSTANT:
+     If DUT PARAMETERS contains a baud/clock-per-bit constant (look for any
+     name containing COUNTER, DIVISOR, PERIOD, CLK, BIT, such as
+     BIT_COUNTER_VAL, BAUD_DIVISOR, CLKS_PER_BIT, BIT_PERIOD, CLK_DIV),
+     USE THAT CONSTANT for repeat() delays — do NOT recompute from
+     CLK_FREQ/BAUD_RATE. Example:
+       // DUT has: localparam BIT_COUNTER_VAL = 2000;
+       parameter BIT_PERIOD = 2000; // match DUT exactly
+       repeat(BIT_PERIOD) @(posedge clk); // NOT repeat(434)
+     This is essential: if DUT samples every 2000 cycles, the TB must also
+     send bits every 2000 cycles, or the received data will be garbage.
    - For simple combinational/registered outputs: MAX_WAIT = 10..100 cycles.
-   - ALWAYS use the actual DUT baud/bit-period constants from DUT PARAMETERS
-     for delay values — never guess 10 cycles when the DUT needs 434.
+   - For UART MAX_WAIT use: 12 × BIT_PERIOD (covers start+8data+stop+margin).
 
 8. MODULE-LEVEL DECLARATIONS ONLY
    - NEVER declare reg, integer, real, or time variables inside initial or
@@ -305,6 +313,19 @@ TESTBENCH BOILERPLATE RULES
          integer i;          // ← ILLEGAL in Verilog-2001
          reg [7:0] buf = 0;  // ← ILLEGAL in Verilog-2001
        end
+
+9. CONTROL SIGNAL PULSE BEHAVIOR
+   - Outputs like tx_done, rx_valid, rx_error are ONE-CYCLE PULSES asserted
+     briefly after an operation completes — they are LOW (0) in idle/reset.
+   - NEVER add a test that expects tx_done===1 immediately after reset — in
+     idle the DUT drives it LOW.
+   - Correct pattern to catch a completion pulse:
+       wait_cycles = 0;
+       while (tx_done !== 1 && wait_cycles < MAX_WAIT) begin
+         @(posedge clk); wait_cycles = wait_cycles + 1;
+       end
+       if (tx_done !== 1) begin $display("FAIL: ..."); fail_count=fail_count+1; end
+   - After reset, if you want to verify idle state, check tx_done===0, NOT 1.
 
 ═══════════════════════════════════════════════════════════════
 OUTPUT FORMAT
@@ -403,6 +424,39 @@ PATTERN TB-11 — variable declarations inside procedural blocks
          initial begin
            // use i and buf here
          end
+
+PATTERN TB-12 — timing mismatch between DUT and testbench
+  Symptom: "Received data 0xXX, expected 0xYY" (wrong bits, not all-fail).
+  Symptom: RX tests fail with garbage data while TX tests mostly pass.
+  Root cause: Testbench sends/samples bits at a different clock period than
+              the DUT's internal divisor. DUT samples at BIT_COUNTER_VAL/2
+              cycles but TB sends bits every CLK_FREQ/BAUD_RATE cycles.
+  Fix: Find the DUT's timing constant in the DUT CODE (look for names like
+       BIT_COUNTER_VAL, BAUD_DIVISOR, CLKS_PER_BIT, BIT_PERIOD, CLK_DIV).
+       Set `parameter BIT_PERIOD = <that exact value>;` in the testbench and
+       use `repeat(BIT_PERIOD) @(posedge clk);` for every bit duration.
+       Do NOT compute BIT_PERIOD from CLK_FREQ/BAUD_RATE if the DUT has its
+       own constant — use the DUT's value exactly so timings match.
+       Example: DUT has `localparam BIT_COUNTER_VAL = 2000` →
+         parameter BIT_PERIOD = 2000;
+         repeat(BIT_PERIOD) @(posedge clk); // each bit lasts 2000 cycles
+
+PATTERN TB-13 — wrong idle-state expectation for pulse outputs
+  Symptom: "tx_done not asserted after reset" or "rx_valid not asserted in idle".
+  Root cause: Test expects a completion-pulse signal (tx_done, rx_valid,
+              rx_error) to be HIGH immediately after reset or in idle state.
+              These signals are LOW (0) when idle and pulse HIGH briefly only
+              after an operation completes.
+  Fix: Remove or rewrite any test that checks tx_done===1 or rx_valid===1
+       without first triggering the corresponding operation. After reset,
+       verify idle by checking tx_done===0. After triggering an operation,
+       use a bounded wait loop to catch the pulse:
+         tx_start = 1; @(posedge clk); tx_start = 0;
+         wait_cycles = 0;
+         while (tx_done !== 1 && wait_cycles < MAX_WAIT) begin
+           @(posedge clk); wait_cycles = wait_cycles + 1;
+         end
+         if (tx_done !== 1) begin ... FAIL ... end
 
 ══════════════════════════════════════════════════════════════
 GENERAL REPAIR RULES (apply always)

@@ -1025,29 +1025,35 @@ class VerilogMaker:
         MAX_DUT_FIXES = 2
         dut_code = result.dut_code
 
-        # Route to DUT fix vs TB fix:
-        # - Compile error or invalid TB → TB is broken, skip DUT fixes
-        # - Simulation timed out → likely a stuck DUT state machine (infinite
-        #   loop or missing $finish from DUT side); try DUT fixes first
-        # - Assertion failures only (compile succeeded, no timeout) → TB has
-        #   wrong timing/expected values; skip DUT fixes, regenerate TB
-        skip_dut_fixes = (
-            bool(result.compile_errors)
-            or tb_was_invalid
-            or (result.compile_success and not result.timed_out)
-        )
-        if skip_dut_fixes:
-            logger.info(
-                "_fix_simulation_failure: %s — "
-                "skipping DUT fixes, going to TB regeneration",
-                "initial TB was invalid" if tb_was_invalid
-                else "compile error detected" if result.compile_errors
-                else "assertion failures only (compiled OK, no timeout)",
+        # Determine DUT fix budget:
+        # - Compile error or invalid TB → TB is broken, 0 DUT fixes
+        # - Simulation timed out → likely stuck DUT FSM, allow all DUT fixes
+        # - Assertion failures only (compile_success=True, no timeout) → allow
+        #   exactly 1 DUT fix first.  This catches common DUT bugs such as
+        #   wrong timing constants (e.g. BIT_COUNTER_VAL=2000 instead of 434)
+        #   before spending all rounds on TB regeneration.  If the DUT is
+        #   actually fine, the 1 wasted round is an acceptable trade-off.
+        if bool(result.compile_errors) or tb_was_invalid:
+            dut_fix_budget = 0
+            reason = (
+                "initial TB was invalid" if tb_was_invalid else "compile error"
             )
-        if skip_dut_fixes:
-            pass  # fall through to TB regeneration below
+        elif result.timed_out:
+            dut_fix_budget = MAX_DUT_FIXES
+            reason = f"simulation timed out — trying up to {MAX_DUT_FIXES} DUT fix(es)"
         else:
-            for attempt in range(MAX_DUT_FIXES):
+            dut_fix_budget = 1
+            reason = "assertion failures — trying 1 DUT fix before TB regen"
+
+        if dut_fix_budget == 0:
+            logger.info(
+                "_fix_simulation_failure: %s — skipping DUT fixes, going to TB regeneration",
+                reason,
+            )
+        else:
+            logger.info("_fix_simulation_failure: %s", reason)
+
+        for attempt in range(dut_fix_budget):
                 result.iterations += 1
                 logger.info(
                     f"_fix_simulation_failure: DUT fix attempt "

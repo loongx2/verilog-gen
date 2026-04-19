@@ -443,25 +443,26 @@ class TestFixSimulationFailure:
         r = maker._fix_simulation_failure(r, module_info=None, specification="")
         assert maker.debug.debug_failure.call_count >= 1
 
-    def test_debug_agent_skipped_on_assertion_failure_with_compile_success(self):
-        """compile_success=True + assertion failures → DUT fixes skipped entirely."""
+    def test_one_dut_fix_attempted_before_tb_regen(self):
+        """compile_success=True + assertion failures → exactly 1 DUT fix attempted."""
         maker, mock_sim, mock_tb = _make_mock_maker()
         mock_sim.execute.return_value = _make_fail_obs()
         r = maker._fix_simulation_failure(
             self._failing_result(), module_info=None, specification=""
         )
-        assert maker.debug.debug_failure.call_count == 0
+        # 1 DUT fix attempt (debug returns "" → no valid module → guard skips),
+        # then TB regen takes over.
+        assert maker.debug.debug_failure.call_count == 1
 
     def test_passes_after_first_dut_fix(self):
         maker, mock_sim, mock_tb = _make_mock_maker()
-        # DUT fixes only trigger when compile_success=False.
         # debug returns a different module → simulator passes on next call.
         maker.debug.debug_failure.return_value = COUNTER_V.replace(
             "up_counter_4bit", "up_counter_4bit_fixed"
         )
         mock_sim.execute.side_effect = [_make_pass_obs()]
         r = self._failing_result()
-        r.compile_success = False  # force DUT-fix path
+        r.compile_success = False  # compile error → triggers DUT-fix path
         r = maker._fix_simulation_failure(r, module_info=None, specification="")
         assert r.passed is True
 
