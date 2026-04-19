@@ -103,6 +103,7 @@ class SimulationResult:
     vcd_file: Optional[str] = None
     sim_output: str = ""
     compile_errors: str = ""
+    timed_out: bool = False
     # Retry bookkeeping
     iterations: int = 0
     error_messages: list[str] = field(default_factory=list)
@@ -739,6 +740,26 @@ class VerilogMaker:
                 issues.append(msg)
                 break
 
+        # 7. No unbounded while loops (causes timeout if DUT output never changes)
+        #    A while loop is acceptable only if it contains a $finish or a counter
+        #    inside its body. Flag any plain `while (signal === value)` without
+        #    a guard.
+        for m in re.finditer(r'while\s*\([^)]*\)\s*begin(.*?)end', tb_code, re.DOTALL):
+            body = m.group(1)
+            if '$finish' not in body and not re.search(r'\w+\s*[+\-]=|=\s*\w+\s*\+', body):
+                issues.append(
+                    "STRUCTURAL: unbounded 'while' loop detected — use a bounded "
+                    "'repeat(N) @(posedge clk)' wait instead to avoid simulation timeout"
+                )
+                break
+        # Also catch single-statement while loops: while (x) @(posedge clk);
+        for m in re.finditer(r'while\s*\(([^)]*)\)\s*@\s*\(', tb_code):
+            issues.append(
+                "STRUCTURAL: unbounded 'while' loop detected — use a bounded "
+                "'repeat(N) @(posedge clk)' wait instead to avoid simulation timeout"
+            )
+            break
+
         if issues:
             return False, "\n".join(issues)
         return True, ""
@@ -952,6 +973,7 @@ class VerilogMaker:
         result.vcd_file = meta.get("vcd_file")
         result.sim_output = meta.get("sim_output", "")
         result.compile_errors = meta.get("compile_errors", "")
+        result.timed_out = meta.get("timed_out", False)
         result.passed = obs.success
         if not obs.success:
             result.error_messages.append(obs.content[:500])
@@ -980,20 +1002,27 @@ class VerilogMaker:
         MAX_DUT_FIXES = 2
         dut_code = result.dut_code
 
-        # If the failure is a compile error, the DUT already passed syntax
-        # on its own — the problem is in the testbench, not the DUT.
-        # Likewise, if the DUT+TB compiled successfully and only assertion
-        # failures were reported, the problem is almost certainly in the
-        # testbench (wrong timing, wrong expected values) — not the DUT.
-        # Skip DUT fix attempts and go straight to TB regeneration.
-        if result.compile_errors or tb_was_invalid or result.compile_success:
+        # Route to DUT fix vs TB fix:
+        # - Compile error or invalid TB → TB is broken, skip DUT fixes
+        # - Simulation timed out → likely a stuck DUT state machine (infinite
+        #   loop or missing $finish from DUT side); try DUT fixes first
+        # - Assertion failures only (compile succeeded, no timeout) → TB has
+        #   wrong timing/expected values; skip DUT fixes, regenerate TB
+        skip_dut_fixes = (
+            bool(result.compile_errors)
+            or tb_was_invalid
+            or (result.compile_success and not result.timed_out)
+        )
+        if skip_dut_fixes:
             logger.info(
                 "_fix_simulation_failure: %s — "
                 "skipping DUT fixes, going to TB regeneration",
                 "initial TB was invalid" if tb_was_invalid
                 else "compile error detected" if result.compile_errors
-                else "DUT+TB compiled OK (assertion failures likely in TB)",
+                else "assertion failures only (compiled OK, no timeout)",
             )
+        if skip_dut_fixes:
+            pass  # fall through to TB regeneration below
         else:
             for attempt in range(MAX_DUT_FIXES):
                 result.iterations += 1

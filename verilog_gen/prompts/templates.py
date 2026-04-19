@@ -264,6 +264,27 @@ TESTBENCH BOILERPLATE RULES
    - Always wait at least one @(posedge clk) after applying stimulus
      before sampling registered outputs.
 
+7. BOUNDED WAITS — NEVER USE UNBOUNDED WHILE LOOPS
+   - NEVER write: while (signal === value) @(posedge clk);
+   - NEVER write: while (signal !== value) begin @(posedge clk); end
+   - These hang forever if the DUT has a bug and cause simulation timeout.
+   - Instead, use a bounded repeat with a timeout check:
+       integer wait_cycles;
+       wait_cycles = 0;
+       while (signal !== expected && wait_cycles < MAX_WAIT) begin
+         @(posedge clk);
+         wait_cycles = wait_cycles + 1;
+       end
+       if (signal !== expected) begin
+         $display("FAIL: test_N: timed out waiting for signal");
+         fail_count = fail_count + 1;
+       end
+   - For UART (CLK_FREQ=50MHz, BAUD=115200): 10 bits × 434 cycles = 4340 cycles.
+     Use MAX_WAIT = 6000 (generous margin). Use the DUT PARAMETERS values if given.
+   - For simple combinational/registered outputs: MAX_WAIT = 10..100 cycles.
+   - ALWAYS use the actual DUT baud/bit-period constants from DUT PARAMETERS
+     for delay values — never guess 10 cycles when the DUT needs 434.
+
 ═══════════════════════════════════════════════════════════════
 OUTPUT FORMAT
 ═══════════════════════════════════════════════════════════════
