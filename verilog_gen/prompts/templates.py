@@ -333,6 +333,22 @@ TESTBENCH BOILERPLATE RULES
        // Do NOT add: if (tx_done !== 0) ... "did not de-assert" ...
    - After reset, verify idle by checking tx_done===0, NOT 1.
 
+10. LOCALPARAMS — COPY VERBATIM FROM DUT, NEVER RECOMPUTE
+   - If the DUT module_info section contains a "Localparams" block, you MUST
+     copy EVERY localparam into the testbench with the IDENTICAL value.
+   - NEVER compute timing constants from CLK_FREQ/BAUD_RATE arithmetic when a
+     matching DUT localparam already exists (e.g. BIT_COUNTER_VAL, BAUD_DIVISOR,
+     CLKS_PER_BIT, BIT_PERIOD, CLK_DIV, UART_DIVISOR).
+   - Place these localparams at the top of the tb module, before any reg/wire
+     declarations.  Use them in repeat(), MAX_WAIT, and wait_cycles limits.
+   - Example — if DUT module_info shows:
+       localparam BIT_COUNTER_VAL = 435;
+     then the testbench must contain:
+       localparam BIT_COUNTER_VAL = 435;  // copied from DUT
+       localparam BIT_PERIOD = BIT_COUNTER_VAL;
+   - Wrong (do NOT do this):
+       localparam BIT_PERIOD = 50_000_000 / 115200; // recomputed — FORBIDDEN
+
 ═══════════════════════════════════════════════════════════════
 OUTPUT FORMAT
 ═══════════════════════════════════════════════════════════════
@@ -437,14 +453,15 @@ PATTERN TB-12 — timing mismatch between DUT and testbench
   Root cause: Testbench sends/samples bits at a different clock period than
               the DUT's internal divisor. DUT samples at BIT_COUNTER_VAL/2
               cycles but TB sends bits every CLK_FREQ/BAUD_RATE cycles.
-  Fix: Find the DUT's timing constant in the DUT CODE (look for names like
-       BIT_COUNTER_VAL, BAUD_DIVISOR, CLKS_PER_BIT, BIT_PERIOD, CLK_DIV).
-       Set `parameter BIT_PERIOD = <that exact value>;` in the testbench and
-       use `repeat(BIT_PERIOD) @(posedge clk);` for every bit duration.
-       Do NOT compute BIT_PERIOD from CLK_FREQ/BAUD_RATE if the DUT has its
-       own constant — use the DUT's value exactly so timings match.
-       Example: DUT has `localparam BIT_COUNTER_VAL = 2000` →
-         parameter BIT_PERIOD = 2000;
+  Fix: Check the "Localparams (COPY VERBATIM)" block in the DUT context.
+       If a timing localparam is listed (BIT_COUNTER_VAL, BAUD_DIVISOR,
+       CLKS_PER_BIT, BIT_PERIOD, CLK_DIV, UART_DIVISOR, etc.), copy it
+       verbatim into the testbench and use it for all repeat() delays.
+       NEVER compute BIT_PERIOD = CLK_FREQ / BAUD_RATE when the DUT already
+       defines the exact constant — use the DUT's value to match timings.
+       Example: DUT context shows `localparam BIT_COUNTER_VAL = 2000;` →
+         localparam BIT_COUNTER_VAL = 2000;  // copied verbatim from DUT
+         localparam BIT_PERIOD = BIT_COUNTER_VAL;
          repeat(BIT_PERIOD) @(posedge clk); // each bit lasts 2000 cycles
 
 PATTERN TB-13 — wrong completion-signal expectation

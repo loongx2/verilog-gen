@@ -26,3 +26,6 @@ verilog_gen = "verilog_gen.cli:cli"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["verilog_gen*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -281,16 +281,16 @@ class TestVcdDirectory:
             MockKB.return_value.load_default_knowledge.return_value = None
             maker = VerilogMaker(backend="ollama", model="test-model")
 
-        repo_root = Path(__file__).resolve().parent
+        repo_root = Path(__file__).resolve().parent.parent
         vcd_dir = repo_root / "vcd"
         assert Path(maker.simulator.work_dir).resolve() == vcd_dir.resolve()
 
     def test_vcd_dir_exists(self):
-        repo_root = Path(__file__).resolve().parent
+        repo_root = Path(__file__).resolve().parent.parent
         assert (repo_root / "vcd").is_dir()
 
     def test_gitkeep_present(self):
-        repo_root = Path(__file__).resolve().parent
+        repo_root = Path(__file__).resolve().parent.parent
         assert (repo_root / "vcd" / ".gitkeep").exists()
 
 

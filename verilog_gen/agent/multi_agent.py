@@ -389,18 +389,29 @@ class TestbenchAgent(BaseReActAgent):
             else ""
         )
 
-        # Extract parameter/localparam declarations from the DUT body so the
-        # LLM knows timing constants (e.g. BIT_COUNTER=434) and uses them
-        # for clock-cycle delay calculations in the testbench.
+        # When module_info is available, format_for_prompt() already includes
+        # localparams. Build a fallback params_block only when module_info is
+        # unavailable, using extract_localparams so DUT timing constants are
+        # always surfaced to the LLM.
         params_block = ""
-        if dut_code:
-            param_lines = [
-                line.strip().rstrip(";")
-                for line in dut_code.splitlines()
-                if re.match(r"\s*(local)?param(eter)?\b", line)
-            ]
-            if param_lines:
-                params_block = "DUT PARAMETERS:\n" + "\n".join(param_lines) + "\n\n"
+        if module_info is None and dut_code:
+            from verilog_gen.tools.module_parser import extract_localparams
+            lp = extract_localparams(dut_code)
+            if lp:
+                lines = [f"  localparam {k} = {v};" for k, v in lp.items()]
+                params_block = (
+                    "DUT LOCALPARAMS (COPY VERBATIM into testbench — do NOT recompute):\n"
+                    + "\n".join(lines) + "\n\n"
+                )
+            else:
+                # Fallback: raw parameter lines from source
+                param_lines = [
+                    line.strip().rstrip(";")
+                    for line in dut_code.splitlines()
+                    if re.match(r"\s*(local)?param(eter)?\b", line)
+                ]
+                if param_lines:
+                    params_block = "DUT PARAMETERS:\n" + "\n".join(param_lines) + "\n\n"
 
         prompt = (
             f"{interface_block}"
@@ -447,10 +458,23 @@ class TestbenchAgent(BaseReActAgent):
             else ""
         )
 
+        # Inject localparams fallback when module_info is unavailable
+        lp_block = ""
+        if module_info is None and dut_code:
+            from verilog_gen.tools.module_parser import extract_localparams
+            lp = extract_localparams(dut_code)
+            if lp:
+                lines = [f"  localparam {k} = {v};" for k, v in lp.items()]
+                lp_block = (
+                    "DUT LOCALPARAMS (COPY VERBATIM — do NOT recompute):\n"
+                    + "\n".join(lines) + "\n\n"
+                )
+
         spec_block = f"SPECIFICATION:\n{specification}\n\n" if specification else ""
 
         prompt = (
             f"{interface_block}"
+            f"{lp_block}"
             f"{spec_block}"
             f"ERROR MESSAGES:\n{error_info}\n\n"
             f"BROKEN TESTBENCH:\n{testbench_code}\n\n"

@@ -51,6 +51,9 @@ def cli():
 @click.option("--backend", "-b", default=None,
               type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
               help="LLM backend: gemini, ollama, or hybrid (local generate + online debug)")
+@click.option("--cloud", default=None,
+              type=click.Choice(["gemini", "qwen3-flash"], case_sensitive=False),
+              help="Cloud provider for repair/debug/TB agents (default: gemini)")
 @click.option("--ollama-model", default=None,
               type=click.Choice(["qwen3.5:9b", "gemma4:e4b"], case_sensitive=False),
               help="Ollama model for local/hybrid generation (default: qwen3.5:9b)")
@@ -66,6 +69,7 @@ def generate(
     spec_file: str,
     model: str,
     backend: str,
+    cloud: str,
     ollama_model: str,
     debug_model: str,
     ollama_timeout: int,
@@ -91,6 +95,8 @@ def generate(
     config = Config.from_env()
     if backend:
         config.backend = backend
+    if cloud:
+        config.cloud_provider = cloud
     if model:
         config.model = model
     elif config.backend == "ollama" and not model:
@@ -113,9 +119,12 @@ def generate(
 
     # Display specification
     if config.backend == "hybrid":
-        title = f"Specification (hybrid: ollama/{config.ollama_model} → gemini/{config.debug_model})"
+        title = (
+            f"Specification (hybrid: ollama/{config.ollama_model} "
+            f"→ {config.cloud_provider}/{config.debug_model if config.cloud_provider == 'gemini' else config.dashscope_model})"
+        )
     else:
-        title = f"Specification (backend: {config.backend}, model: {config.model})"
+        title = f"Specification (backend: {config.backend}, cloud: {config.cloud_provider}, model: {config.model})"
     console.print(Panel(
         f"[cyan]{specification}[/cyan]",
         title=title,
@@ -134,10 +143,12 @@ def generate(
         vm = VerilogMaker(
             model=config.model,
             backend=config.backend,
+            cloud_provider=config.cloud_provider,
             ollama_base_url=config.ollama_base_url,
             ollama_model=config.ollama_model,
             ollama_timeout=config.ollama_timeout,
             debug_model=config.debug_model,
+            dashscope_model=config.dashscope_model,
             output_dir=config.output_dir,
             persist_kb=config.kb_persist,
             kb_dir=config.kb_dir,
@@ -147,19 +158,23 @@ def generate(
         )
 
         if config.backend == "hybrid":
-            backend_label = f"Ollama/{config.ollama_model} + Gemini/{config.debug_model}"
+            _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-flash" else config.debug_model
+            backend_label = f"Ollama/{config.ollama_model} + {config.cloud_provider}/{_cloud_model}"
         elif config.backend == "ollama":
             backend_label = f"Ollama ({config.ollama_base_url})"
         else:
-            backend_label = "Gemini API"
+            _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-flash" else config.model
+            backend_label = f"{config.cloud_provider} API ({_cloud_model})"
         progress.update(task, description=f"Checking {backend_label} connection...")
 
         if not vm.check_connection():
             console.print(f"[red]Error: Cannot connect to {backend_label}[/red]")
             if config.backend in ("ollama", "hybrid"):
                 console.print("Make sure Ollama is running: ollama serve")
-            if config.backend in ("gemini", "hybrid"):
+            if config.cloud_provider == "gemini":
                 console.print("Make sure GOOGLE_API_KEY is set correctly.")
+            if config.cloud_provider == "qwen3-flash":
+                console.print("Make sure DASHSCOPE_API_KEY is set correctly.")
             return
 
         progress.update(task, description="Generating Verilog code...")
@@ -176,35 +191,43 @@ def generate(
 @click.option("--backend", "-b", default=None,
               type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
               help="LLM backend to check (gemini, ollama, or hybrid)")
-def check(model: str, backend: str):
+@click.option("--cloud", default=None,
+              type=click.Choice(["gemini", "qwen3-flash"], case_sensitive=False),
+              help="Cloud provider to check (gemini or qwen3-flash)")
+def check(model: str, backend: str, cloud: str):
     """Check if the configured LLM backend and model are available."""
     config = Config.from_env()
     if backend:
         config.backend = backend
+    if cloud:
+        config.cloud_provider = cloud
     model_to_check = model or config.model
 
+    _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-flash" else config.debug_model
     if config.backend == "hybrid":
-        backend_label = f"Hybrid (Ollama/{config.ollama_model} + Gemini/{config.debug_model})"
+        backend_label = f"Hybrid (Ollama/{config.ollama_model} + {config.cloud_provider}/{_cloud_model})"
     elif config.backend == "ollama":
         backend_label = f"Ollama ({config.ollama_base_url})"
     else:
-        backend_label = "Gemini API"
+        backend_label = f"{config.cloud_provider} API ({_cloud_model})"
     console.print(f"Checking {backend_label} connection...")
 
     try:
         vm = VerilogMaker(
             model=model_to_check,
             backend=config.backend,
+            cloud_provider=config.cloud_provider,
             ollama_base_url=config.ollama_base_url,
             ollama_model=config.ollama_model,
             debug_model=config.debug_model,
+            dashscope_model=config.dashscope_model,
         )
 
         if vm.check_connection():
             console.print(f"[green]✓[/green] Connected to {backend_label}")
             console.print(f"[green]✓[/green] Model '{model_to_check}' ready")
 
-            models = vm.llm_client.list_models()
+            models = vm.llm_client.list_models() if hasattr(vm.llm_client, "list_models") else []
             if models:
                 console.print(f"\nAvailable models:")
                 for m in models:
@@ -213,8 +236,10 @@ def check(model: str, backend: str):
             console.print(f"[red]✗[/red] Cannot connect to {backend_label}")
             if config.backend in ("ollama", "hybrid"):
                 console.print("Make sure Ollama is running: ollama serve")
-            if config.backend in ("gemini", "hybrid"):
+            if config.cloud_provider == "gemini":
                 console.print("Make sure GOOGLE_API_KEY is set correctly.")
+            if config.cloud_provider == "qwen3-flash":
+                console.print("Make sure DASHSCOPE_API_KEY is set correctly.")
 
     except Exception as e:
         console.print(f"[red]✗[/red] Error: {e}")
@@ -229,6 +254,9 @@ def check(model: str, backend: str):
 @click.option("--backend", "-b", default=None,
               type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
               help="LLM backend: gemini, ollama, or hybrid")
+@click.option("--cloud", default=None,
+              type=click.Choice(["gemini", "qwen3-flash"], case_sensitive=False),
+              help="Cloud provider for repair/debug/TB agents (gemini or qwen3-flash)")
 @click.option("--model", "-m", default=None, help="Model name override")
 @click.option("--output-dir", "-o", default=None, help="Output directory")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
@@ -237,6 +265,7 @@ def simulate(
     testbench_file: str,
     specification: str,
     backend: str,
+    cloud: str,
     model: str,
     output_dir: str,
     verbose: bool,
@@ -250,6 +279,8 @@ def simulate(
     config = Config.from_env()
     if backend:
         config.backend = backend
+    if cloud:
+        config.cloud_provider = cloud
     if model:
         config.model = model
     elif config.backend == "ollama" and not model:
@@ -278,10 +309,12 @@ def simulate(
         vm = VerilogMaker(
             model=config.model,
             backend=config.backend,
+            cloud_provider=config.cloud_provider,
             ollama_base_url=config.ollama_base_url,
             ollama_model=config.ollama_model,
             ollama_timeout=config.ollama_timeout,
             debug_model=config.debug_model,
+            dashscope_model=config.dashscope_model,
             output_dir=config.output_dir,
             persist_kb=config.kb_persist,
             kb_dir=config.kb_dir,

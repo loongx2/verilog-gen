@@ -33,6 +33,7 @@ class ModuleInterface:
     name: str
     parameters: list[Parameter] = field(default_factory=list)
     ports: list[Port] = field(default_factory=list)
+    localparams: dict[str, str] = field(default_factory=dict)
 
     # ── helpers for testbench generation ──
 
@@ -83,6 +84,10 @@ class ModuleInterface:
         for p in self.ports:
             w = f" {p.width}" if p.width else ""
             lines.append(f"  {p.direction} {p.net_type}{w} {p.name}")
+        if self.localparams:
+            lines.append("Localparams (COPY VERBATIM into testbench — do NOT recompute from CLK_FREQ/BAUD_RATE):")
+            for name, value in self.localparams.items():
+                lines.append(f"  localparam {name} = {value};")
         return "\n".join(lines)
 
 
@@ -117,7 +122,41 @@ def parse_module(code: str) -> ModuleInterface:
     # ── Extract port list ──
     ports = _parse_ports(stripped, mod_match.end())
 
-    return ModuleInterface(name=mod_name, parameters=parameters, ports=ports)
+    # ── Extract localparams ──
+    localparams = extract_localparams(code)
+
+    return ModuleInterface(name=mod_name, parameters=parameters, ports=ports, localparams=localparams)
+
+
+def extract_localparams(code: str) -> dict[str, str]:
+    """Extract all localparam declarations from Verilog source code.
+
+    Handles both:
+      ``localparam NAME = VALUE;``
+      ``localparam [type] NAME = VALUE;``
+
+    Returns a dict mapping parameter name to its raw value expression.
+    Values have leading/trailing whitespace stripped.
+    """
+    # Strip comments first
+    stripped = re.sub(r"//[^\n]*", "", code)
+    stripped = re.sub(r"/\*.*?\*/", "", stripped, flags=re.DOTALL)
+
+    result: dict[str, str] = {}
+    # Pattern: localparam [optional type/width] NAME = VALUE ;
+    pattern = re.compile(
+        r"\blocalparam\b"
+        r"(?:\s+(?:integer|real|time|reg|wire|signed|unsigned|\[[^\]]*\]))*"
+        r"\s+(\w+)"         # name
+        r"\s*=\s*"
+        r"([^;]+);",         # value (everything up to semicolon)
+        re.MULTILINE,
+    )
+    for m in pattern.finditer(stripped):
+        name = m.group(1).strip()
+        value = m.group(2).strip()
+        result[name] = value
+    return result
 
 
 def _parse_parameters(code: str, search_start: int) -> list[Parameter]:

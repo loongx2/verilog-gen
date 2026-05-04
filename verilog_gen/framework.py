@@ -34,7 +34,9 @@ logging.getLogger("faiss").setLevel(logging.WARNING)
 from verilog_gen.agent.react_engine import ToolRegistry, Observation
 from verilog_gen.agent.gemini_client import GeminiClient
 from verilog_gen.agent.ollama_client import OllamaClient
+from verilog_gen.agent.cloud_client import make_cloud_client
 from verilog_gen.agent.multi_agent import CoderAgent, ReflexionAgent, DebugAgent, TestbenchAgent
+from verilog_gen.agent.generation_graph import build_generation_graph
 from verilog_gen.vector_db.knowledge_base import VerilogKnowledgeBase
 from verilog_gen.tools.verilog_tools import (
     VerilogSyntaxChecker, VerilogSimulator, ASTWaveformTracer, VerilogKnowledgeRetriever
@@ -147,10 +149,12 @@ class VerilogMaker:
         self,
         model: str = "gemini-2.5-flash",
         backend: str = "gemini",
+        cloud_provider: str = "gemini",
         ollama_base_url: str = "http://localhost:11434",
         ollama_model: str = "qwen2.5:7b",
         ollama_timeout: int = 600,
         debug_model: str = "gemini-2.5-flash",
+        dashscope_model: str = "qwen3-flash-latest",
         output_dir: str = "output",
         persist_kb: bool = True,
         kb_dir: str = "knowledge_base",
@@ -162,22 +166,30 @@ class VerilogMaker:
         Args:
             model: Model name for the primary backend.
             backend: 'gemini', 'ollama', or 'hybrid'.
-                     - gemini: all agents use Gemini API.
+                     - gemini: all agents use the cloud provider.
                      - ollama: all agents use local Ollama.
                      - hybrid: CoderAgent uses local Ollama (ollama_model),
-                               ReflexionAgent and DebugAgent use Gemini (debug_model).
+                               ReflexionAgent, DebugAgent and TestbenchAgent
+                               use the selected cloud_provider.
+            cloud_provider: 'gemini' or 'qwen3-flash' — selects the cloud LLM
+                            used for repair, debug and testbench generation.
             ollama_base_url: Ollama server URL.
             ollama_model: Model for local generation in hybrid mode.
-            debug_model: Gemini model for debug/reflexion in hybrid mode.
+            debug_model: Model name used when cloud_provider is 'gemini'.
+            dashscope_model: Model name used when cloud_provider is 'qwen3-flash'.
         """
         # Configuration
         self.model = model
         self.backend = backend
+        self.cloud_provider = cloud_provider
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.kb_dir = Path(kb_dir) if persist_kb else None
         self.max_code_attempts = max_code_attempts
         self.max_debug_iterations = max_debug_iterations
+
+        # Determine cloud model name based on provider
+        _cloud_model = dashscope_model if cloud_provider == "qwen3-flash" else debug_model
 
         # Initialize LLM clients
         if backend == "ollama":
@@ -193,35 +205,37 @@ class VerilogMaker:
             debugger_model = model
 
         elif backend == "hybrid":
-            # Local model for generation, online model for debug/fix
+            # Local model for generation, cloud model for debug/fix
             self.llm_client = OllamaClient(
                 base_url=ollama_base_url,
                 default_model=ollama_model,
                 temperature=temperature,
                 timeout=ollama_timeout,
             )
-            self._debug_client = GeminiClient(
-                default_model=debug_model,
-                temperature=temperature
+            self._debug_client = make_cloud_client(
+                cloud_provider,
+                default_model=_cloud_model,
+                temperature=temperature,
             )
             coder_client = self.llm_client
             coder_model = ollama_model
             debugger_client = self._debug_client
-            debugger_model = debug_model
+            debugger_model = _cloud_model
             logger.info(
-                f"Hybrid mode: coder={ollama_model} (ollama), "
-                f"debug/reflexion={debug_model} (gemini)"
+                "Hybrid mode: coder=%s (ollama), debug/reflexion=%s (%s)",
+                ollama_model, _cloud_model, cloud_provider,
             )
 
-        else:  # gemini (default)
-            self.llm_client = GeminiClient(
-                default_model=model,
-                temperature=temperature
+        else:  # gemini / cloud (default)
+            self.llm_client = make_cloud_client(
+                cloud_provider,
+                default_model=_cloud_model,
+                temperature=temperature,
             )
             coder_client = self.llm_client
-            coder_model = model
+            coder_model = _cloud_model
             debugger_client = self.llm_client
-            debugger_model = model
+            debugger_model = _cloud_model
 
         # Initialize knowledge base
         kb_persist_dir = str(self.kb_dir) if self.kb_dir else None
@@ -252,20 +266,17 @@ class VerilogMaker:
         )
         self.quick_fixer = VerilogQuickFixer()
 
-        # Two TestbenchAgent instances for hybrid TB generation:
-        #   tb_drafter — local Ollama (free, fast) for the initial draft
-        #   tb_refiner — Gemini (accurate) for iterative refinement rounds
-        # In pure-ollama or pure-gemini mode both point to the same client.
-        self.tb_drafter = TestbenchAgent(
-            llm_client=coder_client,
-            tool_registry=self.tool_registry,
-            model=coder_model,
-        )
-        self.tb_refiner = TestbenchAgent(
+        # Single TestbenchAgent backed by the cloud model (more consistent output
+        # than the old drafter/refiner split).
+        self.tb_agent = TestbenchAgent(
             llm_client=debugger_client,
             tool_registry=self.tool_registry,
             model=debugger_model,
         )
+
+        # Backward-compatible aliases used by existing simulate() call-sites.
+        self.tb_drafter = self.tb_agent
+        self.tb_refiner = self.tb_agent
 
         # Keep a direct simulator reference for the simulate() pipeline.
         # Use the repo-level vcd/ directory so waveforms survive the run.
@@ -273,12 +284,24 @@ class VerilogMaker:
         _vcd_dir.mkdir(parents=True, exist_ok=True)
         self.simulator = VerilogSimulator(work_dir=str(_vcd_dir))
 
-        logger.info(f"VerilogMaker initialized with backend={backend}, model={model}")
+        # Agent dict exposed to the call graph
+        self._agents = {
+            "coder": self.coder,
+            "reflexion": self.reflexion,
+            "debug": self.debug,
+            "tb": self.tb_agent,
+            "knowledge_base": self.knowledge_base,
+        }
+
+        logger.info(
+            "VerilogMaker initialized: backend=%s, cloud=%s, model=%s",
+            backend, cloud_provider, _cloud_model,
+        )
 
     @property
     def testbench_agent(self) -> "TestbenchAgent":
-        """Backward-compatible alias — returns tb_drafter."""
-        return self.tb_drafter
+        """Backward-compatible alias — returns tb_agent."""
+        return self.tb_agent
 
     def _setup_tools(self) -> ToolRegistry:
         """Initialize and register all tools."""
@@ -311,11 +334,13 @@ class VerilogMaker:
         """
         Generate Verilog code from a specification.
 
-        Pipeline:
-        1. Retrieve relevant knowledge from vector DB
-        2. Generate Verilog code directly
-        3. Verify syntax
-        4. Reflexion: fix syntax errors (up to max_attempts)
+        Orchestrates the generation DAG (build_generation_graph) which handles:
+          1. Knowledge retrieval
+          2. Code generation (local model)
+          3. Syntax check → quick fix → LLM repair loop
+          4. Testbench generation + validation (cloud model)
+          5. Simulation + DUT debug / TB repair loop
+          6. Save result
 
         Args:
             specification: Natural language description of the module
@@ -323,35 +348,65 @@ class VerilogMaker:
         Returns:
             GenerationResult with code and metadata
         """
-        logger.info(f"Starting generation for: {specification[:100]}...")
+        logger.info("Starting generation for: %s...", specification[:100])
 
         result = GenerationResult(specification=specification)
         start_time = time.time()
 
         try:
-            # Stage 1: Knowledge Retrieval
-            result = self._retrieve_knowledge(result)
+            graph = build_generation_graph(
+                agents=self._agents,
+                simulator=self.simulator,
+                output_dir=str(self.output_dir),
+            )
 
-            # Stage 2: Generate + Verify + Reflexion loop
-            result = self._generate_and_verify(result)
+            ctx = graph.execute(
+                initial_context={
+                    "spec": specification,
+                    "errors": [],
+                    "retrieved_docs": [],
+                    "raw_code": "",
+                    "verilog_code": "",
+                    "tb_code": "",
+                    "module_info": None,
+                    "syntax_ok": False,
+                    "tb_ok": False,
+                    "sim_result": None,
+                    "output_file": "",
+                    "output_dir": str(self.output_dir),
+                },
+                max_total_steps=60,
+            )
 
-            # Stage 3: Debug (if we have a testbench)
-            if result.testbench_code and not result.success:
-                result = self._debug(result)
+            result.verilog_code = ctx.get("verilog_code", "")
+            result.testbench_code = ctx.get("tb_code", "")
+            result.output_file = ctx.get("output_file", "")
+            result.retrieved_knowledge = ctx.get("retrieved_docs", [])
+            result.iterations = sum(ctx.visit_counts.values())
 
-            # Finalize
+            sim_result = ctx.get("sim_result") or {}
+            syntax_ok = bool(ctx.get("syntax_ok"))
+            sim_passed = bool(sim_result.get("passed"))
+
+            result.success = syntax_ok or sim_passed
+            result.diagnostics.update({
+                "syntax_pass": syntax_ok,
+                "sim_pass": sim_passed,
+                "graph_visit_counts": dict(ctx.visit_counts),
+                "quick_fix_applied": ctx.get("quick_fix_rules"),
+                "compile_success": sim_result.get("compile_success"),
+                "assertion_failures": sim_result.get("assertion_failures", []),
+            })
             result.pipeline_stage = PipelineStage.COMPLETE
-            result.success = result.diagnostics.get("syntax_pass", False)
-            result.output_file = self._save_result(result)
 
             elapsed = time.time() - start_time
             logger.info(
-                f"Generation complete in {elapsed:.1f}s: "
-                f"success={result.success}, file={result.output_file}"
+                "Generation complete in %.1fs: success=%s, file=%s",
+                elapsed, result.success, result.output_file,
             )
 
         except Exception as e:
-            logger.error(f"Generation failed with exception: {e}", exc_info=True)
+            logger.error("Generation failed with exception: %s", e, exc_info=True)
             result.pipeline_stage = PipelineStage.FAILED
             result.error_messages.append(str(e))
 
