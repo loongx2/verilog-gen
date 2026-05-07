@@ -1,11 +1,11 @@
 """
-Cloud Client Factory — selects between Gemini and DashScope (qwen3-flash).
+Cloud Client Factory — selects between Gemini and DashScope (qwen3-coder-flash).
 
 Usage:
     from verilog_gen.agent.cloud_client import make_cloud_client
 
     client = make_cloud_client("gemini",      api_key=..., default_model="gemini-2.5-flash")
-    client = make_cloud_client("qwen3-flash", api_key=..., default_model="qwen3-flash-latest")
+    client = make_cloud_client("qwen3-coder-flash", api_key=..., default_model="qwen3-coder-flash-latest")
 
 Both returned objects expose the same interface:
     client.generate(prompt, model=None, system=None, temperature=None, max_tokens=None) -> str
@@ -26,7 +26,7 @@ def make_cloud_client(
     Factory that returns the appropriate cloud LLM client.
 
     Args:
-        provider:      "gemini" or "qwen3-flash"
+        provider:      "gemini" or "qwen3-coder-flash"
         api_key:       API key (falls back to env vars per client)
         default_model: Model name override (uses each client's default if None)
         temperature:   Sampling temperature
@@ -54,7 +54,7 @@ def make_cloud_client(
             init_kwargs["default_model"] = default_model
         return GeminiClient(**init_kwargs)
 
-    elif provider in ("qwen3-flash", "dashscope", "qwen"):
+    elif provider in ("qwen3-coder-flash", "dashscope", "qwen"):
         from verilog_gen.agent.dashscope_client import DashScopeClient
         init_kwargs = dict(
             temperature=temperature,
@@ -70,5 +70,5 @@ def make_cloud_client(
     else:
         raise ValueError(
             f"Unknown cloud provider: '{provider}'. "
-            "Choose 'gemini' or 'qwen3-flash'."
+            "Choose 'gemini' or 'qwen3-coder-flash'."
         )

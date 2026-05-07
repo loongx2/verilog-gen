@@ -49,10 +49,10 @@ def cli():
 @click.option("--model", "-m", default=None,
               help="Primary model name (gemini default: gemini-2.5-flash; ollama default: qwen3.5:9b)")
 @click.option("--backend", "-b", default=None,
-              type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
-              help="LLM backend: gemini, ollama, or hybrid (local generate + online debug)")
+              type=click.Choice(["gemini", "ollama", "hybrid", "qwen"], case_sensitive=False),
+              help="LLM backend: gemini, ollama, hybrid, or qwen (all-online DashScope)")
 @click.option("--cloud", default=None,
-              type=click.Choice(["gemini", "qwen3-flash"], case_sensitive=False),
+              type=click.Choice(["gemini", "qwen3-coder-flash"], case_sensitive=False),
               help="Cloud provider for repair/debug/TB agents (default: gemini)")
 @click.option("--ollama-model", default=None,
               type=click.Choice(["qwen3.5:9b", "gemma4:e4b"], case_sensitive=False),
@@ -97,6 +97,8 @@ def generate(
         config.backend = backend
     if cloud:
         config.cloud_provider = cloud
+    elif backend == "qwen":
+        config.cloud_provider = "qwen3-coder-flash"
     if model:
         config.model = model
     elif config.backend == "ollama" and not model:
@@ -158,12 +160,12 @@ def generate(
         )
 
         if config.backend == "hybrid":
-            _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-flash" else config.debug_model
+            _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-coder-flash" else config.debug_model
             backend_label = f"Ollama/{config.ollama_model} + {config.cloud_provider}/{_cloud_model}"
         elif config.backend == "ollama":
             backend_label = f"Ollama ({config.ollama_base_url})"
         else:
-            _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-flash" else config.model
+            _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-coder-flash" else config.model
             backend_label = f"{config.cloud_provider} API ({_cloud_model})"
         progress.update(task, description=f"Checking {backend_label} connection...")
 
@@ -173,8 +175,8 @@ def generate(
                 console.print("Make sure Ollama is running: ollama serve")
             if config.cloud_provider == "gemini":
                 console.print("Make sure GOOGLE_API_KEY is set correctly.")
-            if config.cloud_provider == "qwen3-flash":
-                console.print("Make sure DASHSCOPE_API_KEY is set correctly.")
+            if config.cloud_provider == "qwen3-coder-flash":
+                console.print("Make sure QWEN_API_KEY is set correctly.")
             return
 
         progress.update(task, description="Generating Verilog code...")
@@ -189,11 +191,11 @@ def generate(
 @cli.command()
 @click.option("--model", "-m", default=None, help="Model to check")
 @click.option("--backend", "-b", default=None,
-              type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
-              help="LLM backend to check (gemini, ollama, or hybrid)")
+              type=click.Choice(["gemini", "ollama", "hybrid", "qwen"], case_sensitive=False),
+              help="LLM backend to check (gemini, ollama, hybrid, or qwen)")
 @click.option("--cloud", default=None,
-              type=click.Choice(["gemini", "qwen3-flash"], case_sensitive=False),
-              help="Cloud provider to check (gemini or qwen3-flash)")
+              type=click.Choice(["gemini", "qwen3-coder-flash"], case_sensitive=False),
+              help="Cloud provider to check (gemini or qwen3-coder-flash)")
 def check(model: str, backend: str, cloud: str):
     """Check if the configured LLM backend and model are available."""
     config = Config.from_env()
@@ -201,14 +203,28 @@ def check(model: str, backend: str, cloud: str):
         config.backend = backend
     if cloud:
         config.cloud_provider = cloud
-    model_to_check = model or config.model
+    elif backend == "qwen":
+        config.cloud_provider = "qwen3-coder-flash"
 
-    _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-flash" else config.debug_model
+    _cloud_model = config.dashscope_model if config.cloud_provider == "qwen3-coder-flash" else config.debug_model
+
+    # Resolve the model to display/check: prefer explicit --model, then the
+    # cloud-provider-specific model, then the generic config.model.
+    if model:
+        model_to_check = model
+    elif config.backend == "ollama":
+        model_to_check = config.ollama_model
+    elif config.cloud_provider == "qwen3-coder-flash":
+        model_to_check = config.dashscope_model
+    else:
+        model_to_check = config.debug_model or config.model
     if config.backend == "hybrid":
         backend_label = f"Hybrid (Ollama/{config.ollama_model} + {config.cloud_provider}/{_cloud_model})"
     elif config.backend == "ollama":
         backend_label = f"Ollama ({config.ollama_base_url})"
     else:
+        # If --cloud was given without --backend, backend is 'gemini' by default but
+        # the actual cloud provider may be qwen3-coder-flash — show that instead.
         backend_label = f"{config.cloud_provider} API ({_cloud_model})"
     console.print(f"Checking {backend_label} connection...")
 
@@ -238,8 +254,8 @@ def check(model: str, backend: str, cloud: str):
                 console.print("Make sure Ollama is running: ollama serve")
             if config.cloud_provider == "gemini":
                 console.print("Make sure GOOGLE_API_KEY is set correctly.")
-            if config.cloud_provider == "qwen3-flash":
-                console.print("Make sure DASHSCOPE_API_KEY is set correctly.")
+            if config.cloud_provider == "qwen3-coder-flash":
+                console.print("Make sure QWEN_API_KEY is set correctly.")
 
     except Exception as e:
         console.print(f"[red]✗[/red] Error: {e}")
@@ -252,11 +268,11 @@ def check(model: str, backend: str, cloud: str):
 @click.option("--spec", "specification", default="",
               help="Natural-language specification used when auto-generating a testbench")
 @click.option("--backend", "-b", default=None,
-              type=click.Choice(["gemini", "ollama", "hybrid"], case_sensitive=False),
-              help="LLM backend: gemini, ollama, or hybrid")
+              type=click.Choice(["gemini", "ollama", "hybrid", "qwen"], case_sensitive=False),
+              help="LLM backend: gemini, ollama, hybrid, or qwen (all-online DashScope)")
 @click.option("--cloud", default=None,
-              type=click.Choice(["gemini", "qwen3-flash"], case_sensitive=False),
-              help="Cloud provider for repair/debug/TB agents (gemini or qwen3-flash)")
+              type=click.Choice(["gemini", "qwen3-coder-flash"], case_sensitive=False),
+              help="Cloud provider for repair/debug/TB agents (gemini or qwen3-coder-flash)")
 @click.option("--model", "-m", default=None, help="Model name override")
 @click.option("--output-dir", "-o", default=None, help="Output directory")
 @click.option("--verbose", "-v", is_flag=True, help="Enable verbose output")
@@ -281,6 +297,8 @@ def simulate(
         config.backend = backend
     if cloud:
         config.cloud_provider = cloud
+    elif backend == "qwen":
+        config.cloud_provider = "qwen3-coder-flash"
     if model:
         config.model = model
     elif config.backend == "ollama" and not model:

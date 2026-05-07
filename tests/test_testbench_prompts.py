@@ -5,13 +5,13 @@ Validates that TESTBENCH_SYSTEM_PROMPT and TESTBENCH_REFLEXION_PROMPT:
   1. Are importable from verilog_gen.prompts.templates
   2. Contain all mandatory structural keywords / boilerplate markers
   3. Interact correctly with ModuleInterface.format_for_prompt()
-  4. (Full-workflow) Can be used to produce a working testbench via Ollama
-     when the OLLAMA_AVAILABLE environment variable is set.
+  4. (Full-workflow) Can be used to produce a working testbench via cloud LLM
+     when QWEN_API_KEY (qwen3-coder-flash) or GOOGLE_API_KEY (Gemini) is set.
 
 Run all structural tests (no LLM):
     python -m pytest test_testbench_prompts.py -v -k "not live"
 
-Run including the live LLM round-trip (requires a running Ollama instance):
+Run including the live LLM round-trip:
     python -m pytest test_testbench_prompts.py -v --run-live
 """
 
@@ -239,18 +239,14 @@ class TestPromptWithModuleInterface:
 
 @pytest.mark.usefixtures("run_live")
 class TestLiveRoundTrip:
-    """Full-workflow: prompt → Ollama → generated testbench → syntactic validation."""
+    """Full-workflow: prompt → cloud LLM → generated testbench → syntactic validation."""
 
     def test_generate_testbench_for_counter(self, run_live):
         if not run_live:
             pytest.skip("Pass --run-live to enable live LLM tests")
 
-        try:
-            from verilog_gen.agent.ollama_client import OllamaClient
-        except ImportError:
-            pytest.skip("OllamaClient not available")
-
-        client = OllamaClient()
+        from tests.conftest import make_live_client
+        client = make_live_client()
         mi = parse_module(SIMPLE_COUNTER_V)
         formatted = mi.format_for_prompt()
 
@@ -278,6 +274,6 @@ class TestLiveRoundTrip:
         assert "$finish" in result, "Testbench must call $finish"
         assert "up_counter_4bit" in result, "Testbench must instantiate the DUT"
 
-        # Named port connections
-        assert ".clk(" in result, "Testbench must use named port .clk("
-        assert ".rst_n(" in result, "Testbench must use named port .rst_n("
+        # Named port connections (allow alignment spaces: .clk(, .clk      ()
+        assert re.search(r"\.clk\s*\(", result), "Testbench must use named port .clk("
+        assert re.search(r"\.rst_n\s*\(", result), "Testbench must use named port .rst_n("

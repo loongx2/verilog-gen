@@ -349,6 +349,31 @@ TESTBENCH BOILERPLATE RULES
    - Wrong (do NOT do this):
        localparam BIT_PERIOD = 50_000_000 / 115200; // recomputed — FORBIDDEN
 
+11. SEQUENTIAL OUTPUT LOOP TIMING — NEVER USE PRE-INCREMENT EXPECTED VALUES
+   - For EVERY synchronous (clocked) design: after `@(posedge clk)`, registered
+     outputs reflect the value latched ON that edge — i.e. the UPDATED value.
+   - COUNTER PATTERN: After `en=1` and one `@(posedge clk)`, count_out === 1 (not 0).
+     The count has ALREADY incremented. Use post-increment expected values:
+       WRONG — pre-increment loop (off-by-one):
+         en = 1;
+         for (i = 0; i < 16; i = i + 1) begin
+           @(posedge clk);
+           if (count_out !== i) ...   // FAIL: i=0 but count_out=1
+         end
+       CORRECT — post-increment loop:
+         en = 1;
+         for (i = 1; i <= 16; i = i + 1) begin
+           @(posedge clk);
+           if (count_out !== i[WIDTH-1:0]) ...  // OK: i=1 matches count_out=1
+         end
+   - ALTERNATIVE — check BEFORE the clock edge:
+         for (i = 0; i < 16; i = i + 1) begin
+           if (count_out !== i) ...   // check pre-clock value
+           @(posedge clk);            // THEN clock
+         end
+   - This rule applies to ALL registered outputs: FSM states, shift registers,
+     accumulators. When in doubt: apply stimulus, clock, THEN check for updated value.
+
 ═══════════════════════════════════════════════════════════════
 OUTPUT FORMAT
 ═══════════════════════════════════════════════════════════════
@@ -481,6 +506,32 @@ PATTERN TB-13 — wrong completion-signal expectation
              if (tx_done !== 1) begin ... FAIL ... end
        (3) DELETE any "did not de-assert" check. Never verify tx_done===0
            after a successful operation. Just move on to the next test.
+
+PATTERN TB-14 — counter loop off-by-one (pre-increment expected values)
+  Symptom: ALL count test failures: "expected 0, got 1", "expected 1, got 2",
+           "expected 2, got 3" ... each actual value is exactly 1 higher than expected.
+  Root cause: Loop checks `count_out !== i` immediately after `@(posedge clk)`,
+              but the counter has ALREADY incremented on that edge. The expected
+              value is one behind the actual value.
+  Fix A — use post-increment loop variable (recommended):
+       Change:
+         en = 1;
+         for (i = 0; i < 16; i = i + 1) begin
+           @(posedge clk);
+           if (count_out !== i) ...      // WRONG: i=0, count_out=1
+         end
+       To:
+         en = 1;
+         for (i = 1; i <= 16; i = i + 1) begin
+           @(posedge clk);
+           if (count_out !== i[WIDTH-1:0]) ...  // correct: i=1 matches count_out=1
+         end
+  Fix B — check BEFORE the clock edge:
+         for (i = 0; i < 16; i = i + 1) begin
+           if (count_out !== i) ...   // check pre-clock value (correct)
+           @(posedge clk);            // then trigger increment
+         end
+  Also check and fix wrap-around and disable/resume assertions for the same shift.
 
 ══════════════════════════════════════════════════════════════
 GENERAL REPAIR RULES (apply always)

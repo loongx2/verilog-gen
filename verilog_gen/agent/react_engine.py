@@ -151,7 +151,7 @@ class BaseReActAgent(ABC):
         llm_client: Any,
         tool_registry: ToolRegistry,
         max_steps: int = 10,
-        model: str = "gemma4:e4b"
+        model: Optional[str] = None
     ):
         self.name = name
         self.role = role

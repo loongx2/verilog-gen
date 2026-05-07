@@ -151,10 +151,10 @@ class VerilogMaker:
         backend: str = "gemini",
         cloud_provider: str = "gemini",
         ollama_base_url: str = "http://localhost:11434",
-        ollama_model: str = "qwen2.5:7b",
+        ollama_model: str = "qwen3.5:9b",
         ollama_timeout: int = 600,
         debug_model: str = "gemini-2.5-flash",
-        dashscope_model: str = "qwen3-flash-latest",
+        dashscope_model: str = "qwen3-coder-flash",
         output_dir: str = "output",
         persist_kb: bool = True,
         kb_dir: str = "knowledge_base",
@@ -165,18 +165,20 @@ class VerilogMaker:
         """
         Args:
             model: Model name for the primary backend.
-            backend: 'gemini', 'ollama', or 'hybrid'.
-                     - gemini: all agents use the cloud provider.
+            backend: 'gemini', 'qwen', 'ollama', or 'hybrid'.
+                     - gemini: all agents use Gemini cloud.
+                     - qwen: all agents use qwen3-coder-flash (DashScope); shorthand
+                             for --backend gemini --cloud qwen3-coder-flash.
                      - ollama: all agents use local Ollama.
                      - hybrid: CoderAgent uses local Ollama (ollama_model),
                                ReflexionAgent, DebugAgent and TestbenchAgent
                                use the selected cloud_provider.
-            cloud_provider: 'gemini' or 'qwen3-flash' — selects the cloud LLM
+            cloud_provider: 'gemini' or 'qwen3-coder-flash' — selects the cloud LLM
                             used for repair, debug and testbench generation.
             ollama_base_url: Ollama server URL.
             ollama_model: Model for local generation in hybrid mode.
             debug_model: Model name used when cloud_provider is 'gemini'.
-            dashscope_model: Model name used when cloud_provider is 'qwen3-flash'.
+            dashscope_model: Model name used when cloud_provider is 'qwen3-coder-flash'.
         """
         # Configuration
         self.model = model
@@ -188,8 +190,13 @@ class VerilogMaker:
         self.max_code_attempts = max_code_attempts
         self.max_debug_iterations = max_debug_iterations
 
+        # 'qwen' backend is sugar for cloud backend with qwen3-coder-flash
+        if backend == "qwen":
+            cloud_provider = "qwen3-coder-flash"
+            self.cloud_provider = cloud_provider
+
         # Determine cloud model name based on provider
-        _cloud_model = dashscope_model if cloud_provider == "qwen3-flash" else debug_model
+        _cloud_model = dashscope_model if cloud_provider == "qwen3-coder-flash" else debug_model
 
         # Initialize LLM clients
         if backend == "ollama":
@@ -226,7 +233,7 @@ class VerilogMaker:
                 ollama_model, _cloud_model, cloud_provider,
             )
 
-        else:  # gemini / cloud (default)
+        else:  # gemini / qwen / cloud (default)
             self.llm_client = make_cloud_client(
                 cloud_provider,
                 default_model=_cloud_model,
@@ -262,7 +269,7 @@ class VerilogMaker:
             llm_client=debugger_client,
             tool_registry=self.tool_registry,
             model=debugger_model,
-            max_steps=8
+            max_steps=4
         )
         self.quick_fixer = VerilogQuickFixer()
 
@@ -893,11 +900,14 @@ class VerilogMaker:
             if self.backend == "hybrid":
                 debug_ok = self._debug_client.check_connection()
                 if not debug_ok:
-                    logger.error("Hybrid mode: cannot connect to Gemini debug client")
+                    logger.error("Hybrid mode: cannot connect to %s debug client", self.cloud_provider)
                 return primary_ok and debug_ok
             return primary_ok
         except Exception:
-            logger.error(f"Cannot connect to {self.backend} backend")
+            backend_desc = (
+                self.cloud_provider if self.backend not in ("ollama", "hybrid") else self.backend
+            )
+            logger.error("Cannot connect to %s backend", backend_desc)
             return False
 
     def check_ollama_connection(self) -> bool:
@@ -1055,6 +1065,62 @@ class VerilogMaker:
         result.passed = obs.success
         if not obs.success:
             result.error_messages.append(obs.content[:500])
+        return result
+
+    # ──────────────────────────────────────────────────────────────────────
+    # simulate_v2 — TBWorkflow-based simulation
+    # ──────────────────────────────────────────────────────────────────────
+
+    def simulate_v2(
+        self,
+        dut_code_or_file: str,
+        specification: str = "",
+    ) -> "SimulationResult":
+        """Run the focused TBWorkflow to generate + simulate a testbench.
+
+        Unlike :meth:`simulate`, this method:
+        - Passes only the module interface summary (not full DUT source) to
+          LLM agents, minimising prompt size.
+        - Uses 2 parallel LLM candidates for syntax repair.
+        - Has bounded retry loops: syntax ≤3, compile ≤3, sim ≤2.
+
+        Args:
+            dut_code_or_file: Either raw Verilog source or a file path.
+            specification: Natural-language description for the testbench writer.
+
+        Returns:
+            :class:`SimulationResult` populated from the workflow result.
+        """
+        from verilog_gen.agent.tb_workflow import TBWorkflow
+
+        # Resolve file path or raw code
+        p = Path(dut_code_or_file)
+        if p.is_file():
+            dut_code = p.read_text()
+            verilog_file = str(p)
+        else:
+            dut_code = dut_code_or_file
+            verilog_file = "<inline>"
+
+        wf = TBWorkflow(self.llm_client)
+        wf_result = wf.run(dut_code=dut_code, specification=specification)
+
+        result = SimulationResult(
+            verilog_file=verilog_file,
+            dut_code=dut_code,
+            testbench_code=wf_result.tb_code,
+            passed=wf_result.passed,
+            compile_success=wf_result.compile_success,
+            sim_success=wf_result.sim_success,
+            assertion_failures=wf_result.assertion_failures,
+            sim_output=wf_result.sim_output,
+            compile_errors=wf_result.compile_errors,
+            iterations=(
+                wf_result.syntax_repair_visits
+                + wf_result.compile_repair_visits
+                + wf_result.sim_repair_visits
+            ),
+        )
         return result
 
     def _fix_simulation_failure(

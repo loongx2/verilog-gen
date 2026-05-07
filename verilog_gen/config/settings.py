@@ -10,11 +10,12 @@ from dataclasses import dataclass
 class Config:
     """Configuration for the VerilogMaker framework."""
 
-    # LLM Backend: 'gemini' (online), 'ollama' (local), or 'hybrid'
+    # LLM Backend: 'gemini' (online), 'qwen' (all-online DashScope), 'ollama' (local), or 'hybrid'
     # hybrid: generation uses ollama_model locally, debug/reflexion uses cloud_provider online
+    # qwen: shorthand for backend=gemini with cloud_provider=qwen3-coder-flash
     backend: str = os.getenv("VERILOG_BACKEND", "gemini")
 
-    # Cloud provider: 'gemini' or 'qwen3-flash' (DashScope)
+    # Cloud provider: 'gemini' or 'qwen3-coder-flash' (DashScope)
     cloud_provider: str = os.getenv("CLOUD_PROVIDER", "gemini")
 
     # LLM Configuration
@@ -24,9 +25,9 @@ class Config:
     ollama_timeout: int = int(os.getenv("OLLAMA_TIMEOUT", "600"))   # seconds per Ollama request
     debug_model: str = os.getenv("DEBUG_MODEL", "gemini-2.5-flash")  # online model for hybrid debug
 
-    # DashScope (qwen3-flash) configuration
-    dashscope_api_key: str = os.getenv("DASHSCOPE_API_KEY", "")
-    dashscope_model: str = os.getenv("DASHSCOPE_MODEL", "qwen3-flash-latest")
+    # DashScope (qwen3-coder-flash) configuration
+    dashscope_api_key: str = os.getenv("QWEN_API_KEY", "")
+    dashscope_model: str = os.getenv("DASHSCOPE_MODEL", "qwen3-coder-flash")
 
     temperature: float = 0.7
     max_tokens: int = 4096
@@ -63,7 +64,7 @@ class Config:
             ollama_model=os.getenv("OLLAMA_MODEL", cls.ollama_model),
             ollama_timeout=int(os.getenv("OLLAMA_TIMEOUT", cls.ollama_timeout)),
             debug_model=os.getenv("DEBUG_MODEL", cls.debug_model),
-            dashscope_api_key=os.getenv("DASHSCOPE_API_KEY", cls.dashscope_api_key),
+            dashscope_api_key=os.getenv("QWEN_API_KEY", cls.dashscope_api_key),
             dashscope_model=os.getenv("DASHSCOPE_MODEL", cls.dashscope_model),
             temperature=float(os.getenv("VERILOG_TEMPERATURE", cls.temperature)),
             max_tokens=int(os.getenv("VERILOG_MAX_TOKENS", cls.max_tokens)),

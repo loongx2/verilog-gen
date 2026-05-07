@@ -13,7 +13,7 @@ Validates:
 Run structural tests (no LLM, no iverilog):
     python -m pytest test_simulation_pipeline.py -v
 
-Run with live Ollama + iverilog:
+Run with live cloud LLM + iverilog:
     python -m pytest test_simulation_pipeline.py -v --run-live
 """
 
@@ -150,15 +150,15 @@ def _make_mock_maker() -> tuple[VerilogMaker, MagicMock, MagicMock]:
     Return a (VerilogMaker, mock_simulator, mock_tb_agent) triple.
     VerilogMaker is constructed with patched LLM clients so no network calls occur.
     """
-    with patch("verilog_gen.framework.OllamaClient") as MockOllama, \
-         patch("verilog_gen.framework.GeminiClient") as MockGemini, \
+    with patch("verilog_gen.framework.make_cloud_client") as MockCloud, \
          patch("verilog_gen.framework.VerilogKnowledgeBase") as MockKB, \
          patch("verilog_gen.framework.VerilogSimulator") as MockSim:
 
+        MockCloud.return_value = MagicMock()
         MockKB.return_value.search_by_category.return_value = []
         MockKB.return_value.load_default_knowledge.return_value = None
 
-        maker = VerilogMaker(backend="ollama", model="test-model")
+        maker = VerilogMaker(backend="qwen")
 
     # Replace internals with fakes after construction
     mock_sim = MagicMock()
@@ -225,13 +225,13 @@ class TestSimulationResult:
 class TestVerilogMakerInit:
 
     def test_testbench_agent_attribute(self):
-        with patch("verilog_gen.framework.OllamaClient"), \
-             patch("verilog_gen.framework.GeminiClient"), \
+        with patch("verilog_gen.framework.make_cloud_client") as MockCloud, \
              patch("verilog_gen.framework.VerilogKnowledgeBase") as MockKB, \
              patch("verilog_gen.framework.VerilogSimulator"):
+            MockCloud.return_value = MagicMock()
             MockKB.return_value.search_by_category.return_value = []
             MockKB.return_value.load_default_knowledge.return_value = None
-            maker = VerilogMaker(backend="ollama", model="x")
+            maker = VerilogMaker(backend="qwen")
         assert hasattr(maker, "tb_drafter")
         assert isinstance(maker.tb_drafter, TestbenchAgent)
         assert hasattr(maker, "tb_refiner")
@@ -241,23 +241,23 @@ class TestVerilogMakerInit:
         assert isinstance(maker.testbench_agent, TestbenchAgent)
 
     def test_simulator_attribute(self):
-        with patch("verilog_gen.framework.OllamaClient"), \
-             patch("verilog_gen.framework.GeminiClient"), \
+        with patch("verilog_gen.framework.make_cloud_client") as MockCloud, \
              patch("verilog_gen.framework.VerilogKnowledgeBase") as MockKB, \
              patch("verilog_gen.framework.VerilogSimulator"):
+            MockCloud.return_value = MagicMock()
             MockKB.return_value.search_by_category.return_value = []
             MockKB.return_value.load_default_knowledge.return_value = None
-            maker = VerilogMaker(backend="ollama", model="x")
+            maker = VerilogMaker(backend="qwen")
         assert hasattr(maker, "simulator")
 
     def test_simulate_method_exists(self):
-        with patch("verilog_gen.framework.OllamaClient"), \
-             patch("verilog_gen.framework.GeminiClient"), \
+        with patch("verilog_gen.framework.make_cloud_client") as MockCloud, \
              patch("verilog_gen.framework.VerilogKnowledgeBase") as MockKB, \
              patch("verilog_gen.framework.VerilogSimulator"):
+            MockCloud.return_value = MagicMock()
             MockKB.return_value.search_by_category.return_value = []
             MockKB.return_value.load_default_knowledge.return_value = None
-            maker = VerilogMaker(backend="ollama", model="x")
+            maker = VerilogMaker(backend="qwen")
         assert callable(getattr(maker, "simulate", None))
 
 
@@ -518,7 +518,7 @@ class TestFixSimulationFailure:
 
 
 # ---------------------------------------------------------------------------
-# 6 & 7. Live end-to-end tests (--run-live, requires iverilog + Ollama)
+# 6 & 7. Live end-to-end tests (--run-live, requires iverilog + cloud LLM)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.usefixtures("run_live")
@@ -532,12 +532,15 @@ class TestLiveEndToEnd:
             pytest.skip("iverilog not installed")
 
     def _make_live_maker(self) -> VerilogMaker:
+        import os
+        if os.environ.get("QWEN_API_KEY"):
+            backend = "qwen"
+        elif os.environ.get("GOOGLE_API_KEY"):
+            backend = "gemini"
+        else:
+            pytest.skip("Neither QWEN_API_KEY nor GOOGLE_API_KEY is set")
         try:
-            return VerilogMaker(
-                backend="ollama",
-                model="gemma4:e4b",
-                persist_kb=False,
-            )
+            return VerilogMaker(backend=backend, persist_kb=False)
         except Exception as exc:
             pytest.skip(f"VerilogMaker init failed: {exc}")
 

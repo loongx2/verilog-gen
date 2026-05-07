@@ -7,12 +7,13 @@ Validates:
   3. fix_testbench() signature and static behaviour (mock LLM)
   4. Auto-parsing of module_info when not supplied
   5. ModuleInterface forwarded correctly into the prompt
-  6. (Full-workflow, --run-live) Real Ollama call → structurally valid testbench
+  6. (Full-workflow, --run-live) Real cloud LLM call → structurally valid testbench
+     Default: qwen3-coder-flash (QWEN_API_KEY). Fallback: Gemini (GOOGLE_API_KEY).
 
 Run structural tests (no LLM):
     python -m pytest test_testbench_agent.py -v
 
-Run with live Ollama round-trip:
+Run with live cloud round-trip:
     python -m pytest test_testbench_agent.py -v --run-live
 """
 
@@ -27,6 +28,7 @@ from verilog_gen.prompts.templates import (
     TESTBENCH_SYSTEM_PROMPT,
     TESTBENCH_REFLEXION_PROMPT,
 )
+from tests.conftest import make_live_client
 
 
 # ---------------------------------------------------------------------------
@@ -295,17 +297,13 @@ class TestGenerateThenFix:
 
 @pytest.mark.usefixtures("run_live")
 class TestLiveRoundTrip:
+    """Live cloud LLM round-trip: qwen3-coder-flash (default) or Gemini (fallback)."""
 
     def test_generate_testbench_counter_live(self, run_live):
         if not run_live:
             pytest.skip("Pass --run-live to enable live LLM tests")
 
-        try:
-            from verilog_gen.agent.ollama_client import OllamaClient
-        except ImportError:
-            pytest.skip("OllamaClient not available")
-
-        client = OllamaClient()
+        client = make_live_client()
         mi = parse_module(COUNTER_V)
         agent = TestbenchAgent(llm_client=client, tool_registry=ToolRegistry())
 
@@ -324,12 +322,7 @@ class TestLiveRoundTrip:
         if not run_live:
             pytest.skip("Pass --run-live to enable live LLM tests")
 
-        try:
-            from verilog_gen.agent.ollama_client import OllamaClient
-        except ImportError:
-            pytest.skip("OllamaClient not available")
-
-        client = OllamaClient()
+        client = make_live_client()
         mi = parse_module(COUNTER_V)
         agent = TestbenchAgent(llm_client=client, tool_registry=ToolRegistry())
 

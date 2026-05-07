@@ -1,5 +1,5 @@
 """
-DashScope LLM Client - Interface for Alibaba Cloud DashScope API (qwen3-flash).
+DashScope LLM Client - Interface for Alibaba Cloud DashScope API (qwen3-coder-flash).
 
 Uses the OpenAI-compatible endpoint so the standard `openai` SDK works unchanged.
 """
@@ -16,7 +16,7 @@ try:
 except ImportError:
     HAS_OPENAI = False
 
-_DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+_DASHSCOPE_BASE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 
 
 class DashScopeClient:
@@ -24,7 +24,7 @@ class DashScopeClient:
     Client for interacting with Alibaba DashScope LLMs via the OpenAI-compatible API.
 
     Supported models (as of 2026-05):
-    - qwen3-flash-latest  (default, fast + cheap)
+    - qwen3-coder-flash  (default, fast + cheap)
     - qwen-plus, qwen-turbo, etc.
 
     Thinking tokens are suppressed by default (enable_thinking=False) to reduce
@@ -34,7 +34,7 @@ class DashScopeClient:
     def __init__(
         self,
         api_key: Optional[str] = None,
-        default_model: str = "qwen3-flash-latest",
+        default_model: str = "qwen3-coder-flash",
         temperature: float = 0.7,
         max_tokens: int = 8192,
         thinking: bool = False,
@@ -44,10 +44,10 @@ class DashScopeClient:
                 "openai package not installed. Run: pip install openai"
             )
 
-        self.api_key = api_key or os.getenv("DASHSCOPE_API_KEY")
+        self.api_key = api_key or os.getenv("QWEN_API_KEY")
         if not self.api_key:
             raise ValueError(
-                "DashScope API key not provided. Set DASHSCOPE_API_KEY environment variable."
+                "DashScope API key not provided. Set QWEN_API_KEY environment variable."
             )
 
         self._client = OpenAI(
@@ -121,3 +121,20 @@ class DashScopeClient:
         except Exception as e:
             logger.error("DashScope generation failed: %s", e)
             raise
+
+    def check_connection(self) -> bool:
+        """Check if the DashScope API is accessible by making a minimal request."""
+        try:
+            self._client.chat.completions.create(
+                model=self.default_model,
+                messages=[{"role": "user", "content": "hi"}],
+                max_tokens=1,
+                extra_body={"enable_thinking": False},
+            )
+            return True
+        except Exception:
+            return False
+
+    def list_models(self) -> list[str]:
+        """List available DashScope models (returns known models, API has no list endpoint)."""
+        return [self.default_model]

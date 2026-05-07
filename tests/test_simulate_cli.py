@@ -372,6 +372,14 @@ class TestLiveSimulateCli:
         if not run_live:
             pytest.skip("live tests disabled (use --run-live)")
 
+        import os
+        if os.environ.get("QWEN_API_KEY"):
+            backend = "qwen"
+        elif os.environ.get("GOOGLE_API_KEY"):
+            backend = "gemini"
+        else:
+            pytest.skip("Neither QWEN_API_KEY nor GOOGLE_API_KEY is set")
+
         dut_path = tmp_path / "counter.v"
         dut_path.write_text(COUNTER_V)
 
@@ -379,7 +387,7 @@ class TestLiveSimulateCli:
         result = runner.invoke(
             cli,
             ["simulate", str(dut_path), "--spec", "4-bit up counter",
-             "--backend", "ollama", "--model", "qwen3.5:9b"],
+             "--backend", backend],
         )
         assert result.exit_code == 0, result.output
         assert "PASS" in result.output or "FAIL" in result.output  # at minimum ran

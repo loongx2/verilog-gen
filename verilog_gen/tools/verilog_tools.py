@@ -201,10 +201,19 @@ class VerilogSimulator:
         dut_code: str,
         testbench_code: str,
         simulation_cycles: int = 100,
+        aux_files: Optional[dict] = None,
         **kwargs
     ) -> Observation:
         """
         Simulate Verilog DUT with testbench.
+
+        Args:
+            dut_code: Verilog source for the DUT module.
+            testbench_code: Verilog source for the testbench module.
+            simulation_cycles: Ignored (kept for API compatibility).
+            aux_files: Optional ``{filename: content}`` dict of extra Verilog
+                sources (e.g. BFM include files) written to ``work_dir`` and
+                appended to the ``iverilog`` compile command.
 
         Returns an ``Observation`` whose ``metadata`` contains:
 
@@ -248,9 +257,17 @@ class VerilogSimulator:
             with open(tb_file, "w") as f:
                 f.write(testbench_code)
 
+            # ── Write auxiliary files (BFMs, includes, etc.) ──────────────
+            aux_paths = []
+            for fname, content in (aux_files or {}).items():
+                aux_path = os.path.join(self.work_dir, fname)
+                with open(aux_path, "w") as f:
+                    f.write(content)
+                aux_paths.append(aux_path)
+
             # ── Phase 1: Compile ──────────────────────────────────────────
             compile_result = subprocess.run(
-                ["iverilog", "-o", executable, tb_file, dut_file],
+                ["iverilog", "-o", executable, tb_file, dut_file] + aux_paths,
                 capture_output=True,
                 text=True,
                 timeout=self.COMPILE_TIMEOUT,
@@ -406,9 +423,9 @@ class ASTWaveformTracer:
     
     def execute(
         self,
-        code: str,
-        failing_signal: str,
-        timestamp: int,
+        code: str = "",
+        failing_signal: str = "unknown",
+        timestamp: int = 0,
         **kwargs
     ) -> Observation:
         """
