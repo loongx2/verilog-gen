@@ -118,11 +118,17 @@ module spi_bfm (
             // Two quad cycles (4 bits each)
             for (cycle = 0; cycle < 2; cycle = cycle + 1) begin
                 // Slave drives 4-bit nibble on io_in
-                io_in = slave_tx_data[(cycle == 0) ? 7:4 : 3:0];
+                if (cycle == 0)
+                    io_in = slave_tx_data[7:4];
+                else
+                    io_in = slave_tx_data[3:0];
 
                 // Wait for rising edge
                 @(posedge sck);
-                received[(cycle == 0) ? 7:4 : 3:0] = io_out;
+                if (cycle == 0)
+                    received[7:4] = io_out;
+                else
+                    received[3:0] = io_out;
 
                 // Wait for falling edge
                 @(negedge sck);

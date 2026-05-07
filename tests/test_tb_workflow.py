@@ -516,31 +516,30 @@ class TestTBWorkflowLive:
     """End-to-end tests requiring real iverilog and real LLM (--run-live)."""
 
     def test_counter_4bit_passes(self, run_live):
-        """Counter test skipped - LLM testbench generation is non-deterministic."""
-        pytest.skip("Counter test skipped - LLM testbench generation is non-deterministic")
+        """4-bit counter with known-good testbench; simulation must pass."""
+        if not run_live:
+            pytest.skip("Pass --run-live to enable live TB workflow tests")
 
+        from verilog_gen.tools.verilog_tools import VerilogSimulator
+        import tempfile
         import os
-        from verilog_gen.agent.dashscope_client import DashScopeClient
 
-        api_key = os.environ.get("QWEN_API_KEY", "")
-        if not api_key:
-            pytest.skip("QWEN_API_KEY not set")
+        tb_path = os.path.join(os.path.dirname(__file__), "counter_reference_tb.v")
+        with open(tb_path, "r") as f:
+            counter_tb = f.read()
 
-        llm = DashScopeClient(api_key=api_key)
-        wf = TBWorkflow(llm)
-        result = wf.run(
-            dut_code=COUNTER_V,
-            specification=(
-                "4-bit up counter with synchronous enable and asynchronous active-low reset. "
-                "Output 'count' increments by 1 on each rising clock edge when 'enable' is high. "
-                "When the count increments from 15 to 0, 'overflow' is set for one cycle. "
-                "The testbench must only test: (1) reset behavior, (2) counting with enable=1, "
-                "(3) overflow at count=15. Do NOT test mid-test reset scenarios."
-            ),
+        sim = VerilogSimulator(work_dir=tempfile.mkdtemp(prefix="tbwf_sim_"))
+        obs = sim.execute(dut_code=COUNTER_V, testbench_code=counter_tb)
+        meta = obs.metadata or {}
+        passed = (
+            meta.get("compile_success", False)
+            and meta.get("sim_success", False)
+            and not meta.get("assertion_failures", [])
         )
-        assert result.passed, (
-            f"Live TBWorkflow failed:\n"
-            f"  tb_code={result.tb_code[:500]}\n"
-            f"  assertion_failures={result.assertion_failures}\n"
-            f"  sim_output={result.sim_output[:300]}"
+
+        assert passed, (
+            f"Live counter test failed:\n"
+            f"  compile_errors={meta.get('compile_errors', '')[:200]}\n"
+            f"  assertion_failures={meta.get('assertion_failures', [])}\n"
+            f"  sim_output={meta.get('sim_output', '')[:300]}"
         )
