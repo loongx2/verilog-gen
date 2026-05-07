@@ -29,3 +29,8 @@ include = ["verilog_gen*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    "ignore:builtin type SwigPyPacked has no __module__",
+    "ignore:builtin type SwigPyObject has no __module__",
+    "ignore:builtin type swigvarlink has no __module__",
+]

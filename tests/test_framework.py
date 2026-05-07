@@ -23,7 +23,6 @@ def test_imports():
         ActionType, ToolRegistry, VerilogKnowledgeBase
     )
     print("  All imports OK")
-    return True
 
 
 def test_knowledge_base():
@@ -54,7 +53,6 @@ def test_knowledge_base():
     print(f"  Category search results: {len(results)}")
 
     print("  Knowledge base OK")
-    return True
 
 
 def test_tools():
@@ -138,7 +136,6 @@ endmodule"""
     print(f"  Tool registry tools: {registry.list_tools()}")
 
     print("  Tools OK")
-    return True
 
 
 def test_agents():
@@ -165,7 +162,6 @@ def test_agents():
     print(f"  Observation: {obs}")
 
     print("  Agent classes OK")
-    return True
 
 
 def test_framework_initialization():
@@ -177,19 +173,13 @@ def test_framework_initialization():
     from verilog_gen.framework import VerilogMaker
 
     print("  Initializing VerilogMaker (this loads the knowledge base)...")
-    try:
-        vm = VerilogMaker(
-            model="gemini-2.5-flash",
-            output_dir="output"
-        )
-        print("  Framework initialized OK")
-        print(f"  Knowledge base size: {vm.knowledge_base.size}")
-        print(f"  Available tools: {vm.tool_registry.list_tools()}")
-
-        return True
-    except Exception as e:
-        print(f"  Framework init failed: {e}")
-        return False
+    vm = VerilogMaker(
+        model="gemini-2.5-flash",
+        output_dir="output"
+    )
+    print("  Framework initialized OK")
+    print(f"  Knowledge base size: {vm.knowledge_base.size}")
+    print(f"  Available tools: {vm.tool_registry.list_tools()}")
 
 
 def test_verilog_checker_py():
@@ -311,7 +301,6 @@ endmodule
     print(f"  6f: Complex FIFO module — PASS")
 
     print("  Pure-Python Verilog checker OK")
-    return True
 
 
 def main():
