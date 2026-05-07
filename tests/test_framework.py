@@ -186,12 +186,6 @@ def test_framework_initialization():
         print(f"  Knowledge base size: {vm.knowledge_base.size}")
         print(f"  Available tools: {vm.tool_registry.list_tools()}")
 
-        # Check Gemini connection
-        if vm.check_ollama_connection():
-            print("  Gemini API connection: OK")
-        else:
-            print("  Gemini API connection: NOT AVAILABLE (check GOOGLE_API_KEY)")
-
         return True
     except Exception as e:
         print(f"  Framework init failed: {e}")

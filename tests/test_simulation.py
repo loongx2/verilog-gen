@@ -274,12 +274,11 @@ class TestVcdDirectory:
 
     def test_simulator_work_dir_inside_repo(self):
         """VerilogMaker.simulator.work_dir must resolve to the repo vcd/ dir."""
-        with patch("verilog_gen.framework.OllamaClient"), \
-             patch("verilog_gen.framework.GeminiClient"), \
+        with patch("verilog_gen.framework.GeminiClient"), \
              patch("verilog_gen.framework.VerilogKnowledgeBase") as MockKB:
             MockKB.return_value.search_by_category.return_value = []
             MockKB.return_value.load_default_knowledge.return_value = None
-            maker = VerilogMaker(backend="ollama", model="test-model")
+            maker = VerilogMaker(backend="gemini", model="test-model")
 
         repo_root = Path(__file__).resolve().parent.parent
         vcd_dir = repo_root / "vcd"
@@ -331,7 +330,7 @@ class TestLiveSimulatePipeline:
         dut_path = tmp_path / "simple.v"
         dut_path.write_text(SIMPLE_V)
 
-        maker = VerilogMaker(backend="ollama", model="qwen3.5:9b")
+        maker = VerilogMaker(backend="gemini", model="gemini-2.5-flash")
         result = maker.simulate(
             verilog_file=str(dut_path),
             specification="AND gate: y = a & b",
@@ -354,7 +353,7 @@ class TestLiveSimulatePipeline:
         dut_path.write_text(SIMPLE_V)
         tb_path.write_text(SIMPLE_TB)
 
-        maker = VerilogMaker(backend="ollama", model="qwen3.5:9b")
+        maker = VerilogMaker(backend="gemini", model="gemini-2.5-flash")
         result = maker.simulate(
             verilog_file=str(dut_path),
             testbench_file=str(tb_path),
@@ -377,7 +376,7 @@ class TestLiveSimulatePipeline:
         dut_path.write_text(COUNTER_V)
         tb_path.write_text(COUNTER_TB)
 
-        maker = VerilogMaker(backend="ollama", model="qwen3.5:9b")
+        maker = VerilogMaker(backend="gemini", model="gemini-2.5-flash")
         result = maker.simulate(
             verilog_file=str(dut_path),
             testbench_file=str(tb_path),

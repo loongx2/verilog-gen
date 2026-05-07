@@ -271,7 +271,7 @@ class TestOptionForwarding:
         try:
             runner = CliRunner()
             with _mock_maker(_pass_result(dut_path)):
-                result = runner.invoke(cli, ["simulate", dut_path, "--backend", "ollama"])
+                result = runner.invoke(cli, ["simulate", dut_path, "--backend", "gemini"])
             assert result.exit_code == 0, result.output
         finally:
             os.unlink(dut_path)
