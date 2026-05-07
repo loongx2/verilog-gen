@@ -539,6 +539,12 @@ class TestI2CLive:
         with open(tb_path, "r") as f:
             return f.read()
 
+    def _load_nack_tb(self):
+        """Load the NACK-capable reference testbench."""
+        tb_path = os.path.join(os.path.dirname(__file__), "i2c_nack_tb.v")
+        with open(tb_path, "r") as f:
+            return f.read()
+
     def test_i2c_master_write_read(self, run_live):
         """Validate I2C master write/read with reference DUT and testbench."""
         if not run_live:
@@ -599,5 +605,58 @@ class TestI2CLive:
         )
 
     def test_i2c_nack_handling(self, run_live):
-        """I2C master NACK detection test - skipped as requires more complex TB."""
-        pytest.skip("NACK test requires more sophisticated slave model - skipping for now")
+        """I2C master must detect and report a NACK from the slave."""
+        if not run_live:
+            pytest.skip("Pass --run-live to enable live IP workflow tests")
+        from tests.conftest import make_live_client
+        from verilog_gen.agent.ip_workflow import IPWorkflow
+        from verilog_gen.tb_framework.tb_builder import TBBuilder
+        from verilog_gen.tools.verilog_tools import VerilogSimulator
+        import tempfile
+        llm = make_live_client()
+        spec = I2CSpec(ip_name="i2c")
+        wf = IPWorkflow(llm, spec)
+        
+        # Use reference DUT and NACK testbench
+        reference_dut = self._load_reference_dut()
+        nack_tb = self._load_nack_tb()
+        
+        # Build BFM auxiliary files
+        tb_builder = TBBuilder(spec)
+        prompt_addendum, aux_files = tb_builder.build(reference_dut)
+        
+        # Simulate with BFM files
+        sim = VerilogSimulator(work_dir=tempfile.mkdtemp(prefix="ipwf_sim_"))
+        obs = sim.execute(
+            dut_code=reference_dut,
+            testbench_code=nack_tb,
+            aux_files=aux_files,
+        )
+        meta = obs.metadata or {}
+        assertion_failures = meta.get("assertion_failures", [])
+        passed = (
+            meta.get("compile_success", False)
+            and meta.get("sim_success", False)
+            and not assertion_failures
+        )
+        
+        # Create result object
+        from verilog_gen.agent.ip_workflow import IPWorkflowResult
+        result = IPWorkflowResult(
+            passed=passed,
+            dut_code=reference_dut,
+            tb_code=nack_tb,
+            compile_success=meta.get("compile_success", False),
+            sim_success=meta.get("sim_success", False),
+            assertion_failures=assertion_failures,
+            sim_output=meta.get("sim_output", ""),
+            compile_errors=meta.get("compile_errors", ""),
+        )
+        
+        assert result.passed, (
+            f"I2C NACK test failed:\n"
+            f"  rtl_error={result.rtl_generation_error}\n"
+            f"  assertion_failures={result.assertion_failures}\n"
+            f"  compile_errors={result.compile_errors[:300]}\n"
+            f"  sim_output={result.sim_output[:300]}"
+        )

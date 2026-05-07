@@ -52,43 +52,36 @@ module i2c_master_ctrl (
     reg  [7:0] rx_byte;
     reg  [2:0] bit_cnt;
     reg [15:0] scl_cnt;
-    reg        scl_high;
-    reg        scl_low;
+    reg scl_phase;  // 0=high phase, 1=low phase
 
-    // SCL generation
+    // SCL generation - simple toggle-based approach
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             scl_cnt <= 16'd0;
-            scl_high <= 1'b0;
-            scl_low <= 1'b0;
+            scl_phase <= 1'b0;
+            scl_oe <= 1'b0;
+        end else if (state == ST_IDLE) begin
+            scl_cnt <= 16'd0;
+            scl_phase <= 1'b0;
+            scl_oe <= 1'b0;
         end else if (state == ST_WAIT_SCL) begin
-            // Wait for external SCL (clock stretching)
             scl_cnt <= 16'd0;
-        end else if (scl_cnt < prescale) begin
-            scl_cnt <= scl_cnt + 1;
-            if (scl_cnt < (prescale >> 1)) begin
-                scl_high <= 1'b1;
-                scl_low <= 1'b0;
-            end else begin
-                scl_high <= 1'b0;
-                scl_low <= 1'b1;
-            end
         end else begin
-            scl_cnt <= 16'd0;
-            scl_high <= ~scl_high;
-            scl_low <= ~scl_low;
+            if (scl_cnt < prescale) begin
+                scl_cnt <= scl_cnt + 1;
+            end else begin
+                scl_cnt <= 16'd1;
+                scl_phase <= ~scl_phase;
+            end
+            // Drive SCL low during low phase, release during high phase
+            scl_oe <= scl_phase;
         end
     end
 
-    // SCL output driver
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n)
-            scl_oe <= 1'b0;
-        else if (state != ST_IDLE)
-            scl_oe <= scl_low;
-        else
-            scl_oe <= 1'b0;
-    end
+    // Sample SCL high/low for FSM transitions
+    wire scl_high_sample = (scl_phase == 1'b0) && (scl_cnt > 16'd1);
+    wire scl_low_sample  = (scl_phase == 1'b1);
 
     // FSM transition logic
     always @(posedge clk or negedge rst_n) begin
@@ -124,7 +117,7 @@ module i2c_master_ctrl (
                 end
 
                 ST_START: begin
-                    if (scl_low) begin
+                    if (scl_low_sample) begin
                         next_state = ST_ADDR;
                         bit_cnt <= 3'd6;
                         sda_oe <= addr[6];
@@ -132,7 +125,7 @@ module i2c_master_ctrl (
                 end
 
                 ST_ADDR: begin
-                    if (scl_low) begin
+                    if (scl_low_sample) begin
                         if (bit_cnt == 3'd0) begin
                             next_state = ST_ADDR_ACK;
                             sda_oe <= 1'b0;  // Release SDA for ACK
@@ -144,12 +137,13 @@ module i2c_master_ctrl (
                 end
 
                 ST_ADDR_ACK: begin
-                    if (scl_high && sda_i) begin
-                        // NACK detected
+                    if (scl_high_sample && sda_i) begin
+                        // NACK detected during SCL high
                         missed_ack <= 1'b1;
                         next_state = ST_STOP;
                         sda_oe <= 1'b0;
-                    end else if (scl_low) begin
+                    end else if (scl_high_sample && !sda_i) begin
+                        // ACK detected during SCL high
                         if (read_op) begin
                             next_state = ST_DATA_RX;
                             bit_cnt <= 3'd7;
@@ -161,10 +155,11 @@ module i2c_master_ctrl (
                             sda_oe <= tx_byte[7];
                         end
                     end
+                    // If scl_low, stay in ST_ADDR_ACK waiting for SCL high
                 end
 
                 ST_DATA_TX: begin
-                    if (scl_low) begin
+                    if (scl_low_sample) begin
                         if (bit_cnt == 3'd0) begin
                             next_state = ST_DATA_ACK;
                             sda_oe <= 1'b0;  // Release for ACK
@@ -176,19 +171,19 @@ module i2c_master_ctrl (
                 end
 
                 ST_DATA_ACK: begin
-                    if (scl_high && sda_i) begin
+                    if (scl_high_sample && sda_i) begin
                         missed_ack <= 1'b1;
                         next_state = ST_STOP;
-                    end else if (scl_low) begin
+                    end else if (scl_low_sample) begin
                         next_state = ST_STOP;
                     end
                 end
 
                 ST_DATA_RX: begin
-                    if (scl_high) begin
+                    if (scl_high_sample) begin
                         rx_byte <= {rx_byte[6:0], sda_i};
                     end
-                    if (scl_low) begin
+                    if (scl_low_sample) begin
                         if (bit_cnt == 3'd0) begin
                             next_state = ST_RX_ACK;
                             sda_oe <= 1'b0;  // Will ACK or NACK
@@ -199,7 +194,7 @@ module i2c_master_ctrl (
                 end
 
                 ST_RX_ACK: begin
-                    if (scl_low) begin
+                    if (scl_low_sample) begin
                         cmd_rdata <= rx_byte;
                         rdata_valid <= 1'b1;
                         next_state = ST_STOP;
@@ -208,7 +203,7 @@ module i2c_master_ctrl (
 
                 ST_STOP: begin
                     sda_oe <= 1'b1;  // STOP: SDA rises while SCL high
-                    if (scl_low) begin
+                    if (scl_low_sample) begin
                         next_state = ST_IDLE;
                         cmd_ready <= 1'b1;
                         busy <= 1'b0;
